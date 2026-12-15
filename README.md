@@ -1,76 +1,143 @@
 # YPCX — 药品情报 Agent
 
-**把国家医保局的 PDF / PPT / 网页，变成一条可复核、可追溯的药品结构化记录。**
+**把医保局申报材料、CDE 说明书、厂家官网和网页资料，变成一份可复核、可追溯的药品结构化记录。**
+支持局域网多用户登录、账号权限、操作审计，以及“已在库药品”的增量更新检查。
 
 做医药市场分析最耗时的活，是从医保局申报材料、CDE 说明书和零散的网页里，把同一款药的厂家、
 适应症、用法用量、医保支付限制、获批时间抄成一行能用的数据。材料格式不统一，同一款药在不同
 年份的目录版本里名称和支付范围还会变——人工做既慢又容易错，错了还很难发现。
 
-YPCX 把这条链路做成流水线：抓取 → 双通道解析（文本 / 视觉）→ 字段抽取 → 校验与对齐 →
-人工复核 → 入库 → 前端查询与导出。
+YPCX 把这条链路做成流水线：
 
-## 界面
+```text
+NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品通 / 兔灵
+        ↓
+文本层 + 视觉模型抽取 → 规则校验 → 适应症归一 → 医保字典匹配
+        ↓
+前端内存展示 → 人工点“入库” → SQLite APPROVED → 查询 / 导出
+```
 
-整个系统分两个入口：**药品基础库**（权威数据，一条条审）和**市场情报**（从文章里抽销售额，
-批量确认后入库）。下面按这两个流程排。
+## 当前版本亮点
 
-**① 录入与查询**：输入药品名 → 抓取解析 → 进度可见 → 一键导出 Excel。
+- **局域网多用户**：本机 Windows 跑服务，同一 Wi-Fi 下的电脑用浏览器登录访问
+- **账号权限**：管理员 / 普通员工两级；管理员建号、停用、重置密码、强制下线
+- **操作审计**：登录、查询、修改、入库、API 异常/欠费、管理员操作都有记录
+- **管理员日志页**：今日概览、近 7 天趋势、用户明细、告警、日志筛选
+- **无草稿**：查询结果不回写数据库；点“入库”才写 `APPROVED`
+- **已在库增量查询**：先返回在库数据，再查 NMPA 新厂家/新产品、原研新适应症
+- **全局查询队列 + 浏览器常驻**：多人同时查询不会互相抢 Edge，浏览器正常关闭不再反复弹“还原页面”
+- **多源补充链**：厂家官网说明书 → CDE → 用药助手 → 百度百科 → 39 药品通
+- **日期校验**：上市时间、批准年份、适应症获批时间、进医保年份互相校验
+- **市场情报模块**：文章/链接解析销售额，人工确认后入库（共用登录与审计）
 
-![录入与查询](docs/images/01-flow.png)
+## 流程图与架构
 
-**② 市场情报**：粘贴公众号 / 新闻链接，自动抓正文并解析；列表里是抽出的销售额、年份、指标，
-每条都能「查看原文」。
+**建档流程图 v3**：从输入药名、查库、已在库增量检查，到建档、补充说明书、归一、医保、价格、人工入库。
 
-![市场情报](docs/images/05-market.png)
+![YPCX 药品建档流程图 v3](docs/images/YPCX药品建档流程图_v3.png)
 
-**③ 解析结果确认（人工闸门）**：紧接上一步——系统解析出 34 条，每条带着原文证据，
-可以逐条改数值，确认后「一键全部入库」。**模型不直接写库**，人就卡在这一步。
+**系统架构图**：本机 Windows 部署、同一 Wi-Fi 访问、认证/审计边界、查询队列、SQLite/文件存储和外部数据源。
 
-![解析结果确认](docs/images/02-confirm.png)
+![YPCX 系统架构图](docs/images/YPCX系统架构图.png)
 
-**④ 药品基础库**：一款药的**每个适应症各占一行**，一行就是「药品 × 适应症」这个粒度。
-每行带三级适应症口径（简称 / 分型 / 申报原文全称）、获批国家、药品上市时间、这一条适应症的
-获批时间，以及这一条适应症的进/出医保状态。所以同一款药会出现多行——替雷利珠单抗单药就有
-14 条适应症记录。
+## 功能说明
 
-![药品基础库](docs/images/03-base.png)
+### 查询与建档
 
-**⑤ 用法用量拆列**：原文之外，把剂量拆成单次用量、频次、给药途径、疗程，方便筛选和比对；
-右侧三个按钮是人工复核入口——入库、补全、拒绝。
+1. 输入药名（通用名或已入库药品的商品名；系统只做编码层归一，不自动互转）
+2. 先查数据库是否已有 `APPROVED` 数据
+   - 不在库：从 NMPA 开始走完整建档流程
+   - 已在库：立即返回在库行，再做增量检查
+3. NMPA 查境外/境内生产药品，建立厂家、商品名、剂型、规格、批准年份
+4. 按通用名查医保局申报材料（PDF/PPT），解析商品名、上市时间、适应症、用法用量、指南、医保限制
+5. 没有材料或字段不完整的行，走说明书补充链
+6. 原研药网搜“商品名 + 最新在华获批”，只给原研追加新适应症；仿制不自动追加
+7. 医保字典匹配，输出适应症进医保时间、医保限制、医保支付价格
+8. 兔灵网按“规格 + 厂家”补市场价
+9. 人工点“入库”，写入 `APPROVED`
 
-![用法用量与复核](docs/images/04-dosage.png)
+### 已在库药品更新
 
-**⑥ 医保状态与证据链**：药品进医保时间与适应症进医保时间分开记；指南名称、推荐意见、
-医保局 PDF 与 PPT 摘要都留了「查看」入口，任何一个字段都能回到原始材料。
+查询已经在库的药时：
 
-![医保与证据](docs/images/06-insurance.png)
+- 先返回在库数据（导出也包含）
+- 对照当前 NMPA 列表，库里没有的厂家/产品算新增
+- 厂家相同只是新增批准文号/规格时，合并到现有产品规格
+- 原研药网搜最新在华获批适应症，库中没有的才新增
+- 已入库行不覆盖；新增行返回前端，人工点“入库”才保存
+- 查询记录仍会进操作日志
 
-> 同一款药会出现多行：一行对应一个适应症（替雷利珠单抗单药就有 14 条），不是重复数据。
-> 当前样本规模：23 个药品 / 85 条适应症记录。（随测试推进更新）
+### 无草稿
+
+- 查询结果只在前端内存里，不写 `DRAFT`
+- 刷新、关闭页面、重启服务后，未入库的结果就没了
+- `POST /drugs/approve-rows` 接收前端当前行，直接写 `APPROVED`
+- 原先的“保存待审核”按钮和“药品已在库，是否继续更新”弹窗已去掉
+
+### 全球查询队列与浏览器
+
+- 默认全局同一时间只跑 1 个药的外部查询（`QUERY_GLOBAL_CONCURRENCY`）
+- 每个查询进度会显示“排队中”
+- Edge 浏览器后端常驻复用，不再每查一次药就强制结束
+- 关闭浏览器时优先发 CDP `Browser.close`，减少“Microsoft Edge 意外关闭”的恢复提示
+- 浏览器启动、登录态（`.edge-profile`）都只在本机，属于本地运行环境，不入库
+
+### 账号、权限与日志
+
+- 角色：`admin`（管理员）/ `user`（普通员工）
+- 管理员可：建号、停用/启用、改角色、重置密码、强制下线、查看日志
+- 普通员工可：查询、编辑、入库、导出、查看说明书
+- 登录后 Cookie 为 HttpOnly Session；写请求带 CSRF Token；登录失败有限流
+- 首次登录强制改密；用户名就是人名，不再单独维护“显示名”
+- 审计日志 `audit_logs` 默认保留 180 天，仅管理员可见；支持按日期/用户/动作筛选
+- 管理员页面：`/admin.html`
+
+### 日期与价格规则
+
+- 药品上市时间不能早于“批准药品上市年份”
+- 原研：适应症获批时间应早于该适应症进医保年份
+- 仿制：上市时间不应晚于该行适应症进医保年份
+- 老药（2010 年前或进医保年份早于批准年份）不套用这条规则
+- 违反规则时该日期留空并写备注
+- 价格按“规格 + 厂家”展示，格式如 `（5g/瓶：70元，10g/瓶：140元）`
+
+### 其他规则
+
+- 通用名不自动改写；PDF 中文名/厂家优先，NMPA 不覆盖材料行的值
+- 输入框按通用名提示；不在库药品建议用通用名查询（当前前端只做提示，未强制拦截）
+- 规格合并展示，同产品同适应症不按规格拆成多行；空厂家也保留建档
+- 适应症简称/分型由 think 模型归一，代码里不写死映射字典
+- 外部来源字段必须留来源 URL；查不到就留空，不编造
+- 页面编码层做 Unicode 部首等价归一（`⻙→韦`、`⻢→马` 等），表来自 Unicode 官方数据，不是手写字库
 
 ## 数据模型
 
-一条记录 = **一个药品 × 一个适应症**，不是"一个药品一行"。这是刻意的：同一款药的
+一条记录 = **一个药品 × 一个适应症**，不是“一个药品一行”。这是刻意的：同一款药的
 不同适应症在获批时间、医保状态、用法用量上都不一样，合成一行就再也拆不开。
 
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | 身份 | `generic_name` / `brand_name` / `manufacturer` | 通用名 / 商品名 / 厂家 |
 | 身份 | `origin_region` / `origin_type` / `dosage_form` / `specification` | 国产进口 / 原研仿制 / 剂型 / 规格 |
-| 适应症 | `indication_short` | 简称，用于聚合与筛选（肺癌、肝癌） |
-| 适应症 | `indication_subtype` | 分型，用于实体对齐（非小细胞肺癌、肝细胞癌） |
-| 适应症 | `indication_full` | 申报原文全称，保留编号与限定条件，不加工 |
+| 适应症 | `indication_short` | 简称，用于聚合与筛选 |
+| 适应症 | `indication_subtype` | 分型，用于实体对齐 |
+| 适应症 | `indication_full` | 申报原文全称，保留编号与限定条件 |
 | 时间线 | `china_approval_date` | 药品上市时间 |
-| 时间线 | `indication_approval_date` | **这一条**适应症的获批时间 + `indication_approval_source` 来源链接 |
-| 时间线 | `drug_insurance_date` / `insurance_status_text` | 药品进医保时间 / 这一条适应症的进·出医保年份 |
-| 用法 | `dosage` / `dosage_single` / `frequency` / `route` / `duration` | 原文 + 拆出来的单次剂量、频次、途径、疗程 |
-| 医保 | `insurance_category` / `insurance_restriction` / `price_insurance` | 甲乙类 / 支付限制原文 / 医保价 |
-| 市场 | `price_market` | 市场价与规格（含来源口径） |
-| 证据 | `nhsa_pdf_url` / `nhsa_ppt_url` / `guideline_name` / `guideline_recommendation` | 医保局 PDF、PPT 摘要、指南名称与推荐意见 |
+| 时间线 | `approval_year` | 批准药品上市年份 |
+| 时间线 | `indication_approval_date` / `indication_approval_source` | 该条适应症获批时间 + 来源链接 |
+| 时间线 | `drug_insurance_date` / `insurance_status_text` | 药品进医保时间 / 该适应症进·出医保年份 |
+| 用法 | `dosage` / `dosage_single` / `frequency` / `route` / `duration` | 原文 + 拆出的单次剂量、频次、途径、疗程 |
+| 医保 | `insurance_category` / `insurance_restriction` / `price_insurance` | 甲乙类 / 支付限制 / 医保价 |
+| 市场 | `price_market` | 市场价，兔灵网口径 |
+| 证据 | `nhsa_pdf_url` / `nhsa_ppt_url` / `guideline_name` / `guideline_recommendation` | 医保局 PDF、PPT、指南 |
+
+账号和日志另用几张表：
+
+- `users`：用户名、密码哈希、角色、启用状态、首次改密标记
+- `user_sessions`：会话 token 哈希、CSRF Token、过期时间
+- `audit_logs`：用户、动作、资源、药品、批次、IP、修改前后值、请求 ID
 
 ### 四个时间点不是一回事
-
-这是医药数据里最容易做错的地方，也是这套模型必须拆开的原因（以替雷利珠单抗为例）：
 
 | 时间点 | 含义 | 例子 |
 |---|---|---|
@@ -79,107 +146,70 @@ YPCX 把这条链路做成流水线：抓取 → 双通道解析（文本 / 视�
 | 药品进医保时间 | 药品**首次**进入医保目录 | 2021-03-01 |
 | 适应症进/出医保 | **这一条**适应症的目录状态，会随年份进出 | 2021 进入 → 2026 退出 |
 
-把「药品上市时间」当成「适应症获批时间」是行业里的常见错误，会让"这个适应症到底哪年能用"
-整条结论作废。
+## 关键设计
 
-### 字段覆盖率（当前 85 条已入库记录）
+**1. 模型只提案，代码来裁决。** LLM 输出全部过 Pydantic 校验；适应症简称/分型也有证据校验。
+模型不直接写库，最终由人工点“入库”。
 
-| 字段 | 覆盖率 | 说明 |
-|---|---|---|
-| 通用名 / 商品名 / 厂家 / 剂型 / 适应症三级口径 | 100% | 这是主键，缺一条就不该入库 |
-| 药品上市时间 / 药品进医保时间 | 100% | 来自目录与申报材料 |
-| 医保局 PDF / PPT 链接 | 91% | 少数药品只有其中一种材料 |
-| 规格 / 用法用量原文 | 92% | |
-| 市场价格 | 84% | |
-| 医保类别 / 支付限制 | 69% | 未进医保的品种没有 |
-| 指南名称 | 59% | |
-| 适应症获批时间 | 44% | 正在补，见 Roadmap |
-| 疗程 | 29% | 原文经常只给"直至进展" |
-| 医保价 | 11% | 多数不公开 |
+**2. 结论必须能回到原文。** 外部来源保留 URL / 快照；查不到来源的字段留空，不让模型猜。
 
-> 覆盖率不是 100% 是**故意的**：查不到来源的字段一律留空，不让模型猜。
-> "宁可有空格子，也不要有一个看起来很对但没出处的数"——这是这套系统的第一条规矩。
+**3. 已入库值不静默覆盖。** 已在库查询只返回在库行，新增内容单独返回；只有人工点“入库”才写库。
 
-## 三个关键设计
-
-**1. 模型只提案，代码来裁决。** LLM 输出全部过 Pydantic 校验，配 json-repair 兜底和失败重试；
-三次不过落人工。模型永远不直接写库。
-
-**2. 结论必须能回到原文。** 每次抓取都存快照（URL、抓取时间、原文、hash），字段挂原文页码；
-定位不到原文的标记为待核，不进查询结果。
-
-**3. 冲突不静默合并。** 同一事实在申报材料、说明书、网页里说法不一致时，按来源权威度和时间
-新旧选主值，其余进冲突表转人工；人工裁决结果反哺规则。
+**4. 多用户先过权限，动作全部留痕。** 服务端校验角色和 CSRF；管理员看审计页，普通员工看不到全量日志。
 
 ## 架构
 
 ```text
-国家医保局 / CDE / 网页
-        │
-        ├── PDF / PPT ── 文本层（PyMuPDF / pdfplumber）
-        └── 扫描件 ───── 视觉模型（Qwen-VL）
-                 │
-            字段抽取（DeepSeek）
-                 │
-    Pydantic 校验 → 规则 / 本体对齐 → 冲突检测
-                 │
-        草稿 → 人工复核 → 已入库
-                 │
-    SQLite → FastAPI / SSE → Vue 宽表 / Excel
+同一 Wi-Fi 下的电脑
+        │  HTTP(S) + Cookie Session
+        ▼
+本机 Windows（FastAPI，0.0.0.0:8000）
+  认证 / 权限 / 审计 / 查询队列 / 市场 API
+        ├── Agent 管线：NMPA / 医保局 / CDE / 官网 / 百科 / 39 / 兔灵
+        ├── SQLite：drugs / users / user_sessions / audit_logs / usage
+        ├── 文件：data/manuals、snapshots、logs、.edge-profile、.env
+        └── Edge（CDP 常驻复用）
+                 │ HTTPS / API
+                 ▼
+        外部数据源、LLM、搜索 API
 ```
 
-技术栈：FastAPI、SQLAlchemy、SQLite、SSE、Vue 3 / Element Plus、PyMuPDF。
+技术栈：FastAPI、SQLAlchemy、SQLite、SSE、Vue 3 / Element Plus、PyMuPDF、Edge CDP。
 
-> 个人项目，2026-10 起设计与原型，11 月起进入实现；当前为单机运行版本。
+> 当前部署形态：本机 Windows 服务 + 局域网浏览器访问。后续可以整体迁到服务器，架构不变；
+> 浏览器自动化仍建议放在有桌面会话的 Windows 主机上。
 
-## 快速启动
+## 快速启动（Windows）
 
-```bash
-git clone git@github.com:heidi-lu/YPCX.git
-cd YPCX
+```powershell
+cd C:\Users\JKT-092\YPCX
+$env:PYTHONUTF8='1'
 
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements-dev.txt
-
-cp .env.example .env
-# 编辑 .env：至少填 MAIN_LLM_API_KEY；读 PDF 再填 VISION_API_KEY
-
-uvicorn main:app --reload --port 8000
+.\venv\Scripts\python.exe scripts\manage_users.py create-admin --username admin --password "至少8位密码"
+.\venv\Scripts\python.exe dev_server.py main:app 8000
 ```
 
-前端不需要单独起静态服务。直接用浏览器打开 `index.html`，它会请求 `http://127.0.0.1:8000`。
+- 默认监听 `0.0.0.0:8000`；只允许本机访问可设置 `YPCX_HOST=127.0.0.1`
+- 同一 Wi-Fi 电脑访问：`http://本机IP:8000/`
+- 本机访问：`http://127.0.0.1:8000/`
+- 首次登录强制修改初始密码
+- 管理后台：`http://本机IP:8000/admin.html`
+- 市场模块：`http://本机IP:8000/market.html`
+- 代码更新后重启后端；前端 `index.html` 直接由 FastAPI 同源提供，不再用 `file://` 打开
+
+首次部署前：
+
+```powershell
+copy .env.example .env
+# 编辑 .env，至少填 MAIN_LLM_API_KEY；读扫描 PDF 再填 VISION_API_KEY
+```
 
 ## 在 VS Code 启动
 
-不需要额外插件，VS Code 自带任务和调试器就够了。
-
-### 点击启动（推荐）
-
-按 `Cmd + Shift + B` 启动：
-
-```text
-dev: backend  -> 127.0.0.1:8000
-dev: market   -> 127.0.0.1:8001
-```
-
-两个服务会分别在集成终端里启动，日志直接可见。
-
-按 `F5` 只启动主后端 `FastAPI: uvicorn`，不启动市场服务。
-
-停止：在对应终端里按 `Ctrl+C`。
-
-### 自动启动
-
-VS Code 没有必要的“自动启动插件”。如果确实要打开项目就启动，可以在 `.vscode/tasks.json` 的 `dev: start` 上加：
-
-```json
-"runOptions": { "runOn": "folderOpen" }
-```
-
-但不建议默认开启：多个窗口会抢 8000 端口。
-
-真正登录自启用 macOS `launchd`，见 [docs/launchd.md](docs/launchd.md)。
+- `dev: backend` 启动主服务，监听 `0.0.0.0:8000`
+- `dev: market` 是独立市场服务，可选；当前主服务已通过 `/market-api` 提供市场 API
+- 日志：VS Code 集成终端，或本机 `logs/server.err.log`（后台启动时重定向）
+- 首次部署先执行 `scripts/manage_users.py create-admin`
 
 ## 环境变量
 
@@ -188,138 +218,133 @@ VS Code 没有必要的“自动启动插件”。如果确实要打开项目就
 | 变量 | 用途 |
 |---|---|
 | `MAIN_LLM_API_KEY` / `MAIN_LLM_BASE_URL` / `MAIN_LLM_MODEL` | 主文本模型 |
-| `MARKET_LLM_*` | 市场信息抽取模型（可复用主模型） |
+| `MARKET_LLM_*` | 市场信息抽取模型 |
 | `SEARCH_API_KEY` / `SEARCH_BASE_URL` | 搜索服务 |
 | `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL` | 视觉模型（DashScope / Qwen-VL） |
-| `DATABASE_URL` | 可选；默认项目目录下 `drug_agent.db` |
+| `DATABASE_URL` | 默认项目目录下 `drug_agent.db` |
+| `QUERY_CONCURRENCY` | 单次查询内并发数 |
+| `QUERY_GLOBAL_CONCURRENCY` | 全局查询并发数，默认 1 |
+| `YPCX_HOST` | 监听地址，默认 `0.0.0.0` |
+| `YPCX_SESSION_DAYS` | 登录会话有效期，默认 7 天 |
+| `YPCX_AUDIT_RETENTION_DAYS` | 审计日志保留天数，默认 180 天 |
+| `YPCX_LOGIN_MAX_FAILURES` / `YPCX_LOGIN_WINDOW_SECONDS` | 登录失败限流阈值 |
 | `REDIS_*` | 可选；无 Redis 时自动走内存缓存 |
 
-`.env` 已被 `.gitignore` 忽略，不要提交。
+`.env`、`.dxy_cookies.json`、`.edge-profile/`、`*.db*`、`venv/`、`logs/`、`snapshots/` 都不应提交。
 
-## 数据
+## API 速查
 
-- `nhi_dictionary.json`：医保字典，由 `build_dict.py` 从原始 CSV 生成；
-  当前已提交，保证 clone 后可直接运行。时间轴和 `first_execution_date` 使用
-  CSV 的 **执行时间**，不是文件名/目录年份；名称归一会合并 `aliases`。
-- `medical_aliases.json` / `origin_manufacturers.json`：同义词与原研厂家字典，提交。
-- `nhi_excels/`、`nhsa_split/`、PDF/PPT、`*.db*`：本地数据，不提交。
-- 原始数据更新后：
+认证：
 
-```bash
-python build_dict.py
-```
+- `POST /auth/login`
+- `GET /auth/me`
+- `POST /auth/logout`
+- `POST /auth/change-password`
+
+查询与药品：
+
+- `GET /query/stream?drug_names=药A,药B`：SSE 查询流
+- `GET /drugs`：已入库药品行
+- `POST /drugs`：单行入库 / 更新
+- `POST /drugs/approve-rows`：前端当前行整批入库
+- `GET /manual/{acceptid}`：说明书下载
+- `GET /stats/cost` / `GET /stats/usage`：管理员成本/调用明细
+
+管理员：
+
+- `GET /admin/users`
+- `POST /admin/users`
+- `PATCH /admin/users/{user_id}`
+- `POST /admin/users/{user_id}/reset-password`
+- `POST /admin/users/{user_id}/logout`
+- `GET /admin/stats?days=7`
+- `GET /admin/audit?date=&username=&action=&limit=`
+
+市场：
+
+- `/market.html`
+- `/market-api/api/market_facts`
+- `/market-api/api/parse_article`
+
+页面：
+
+- `/`、`/login`、`/admin.html`、`/change-password.html`、`/market.html`
 
 ## 测试与检查
 
-```bash
-pip install -r requirements-dev.txt
-ruff check .
-pytest -q
+```powershell
+.\venv\Scripts\ruff.exe check .
+.\venv\Scripts\python.exe -m pytest -q
 ```
 
-CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行
-ruff + pytest。
+当前测试：`ruff` 全过，`pytest` 151 个测试全过。
+
+CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行 ruff + pytest。
 
 ## 项目结构
 
 ```text
-main.py                 FastAPI 路由、SSE、数据库读写
-agent.py                药品抽取主流程
-nhsa_crawler.py         医保局页面抓取
-deepseek_search.py      搜索封装
-approval_dates.py       网搜获批日期（证据句 + 双来源）
-disease_terms.py        病名字典/缩写统一入口
-skill_vision_parser.py  PDF/图片视觉解析
+main.py                 FastAPI 路由、SSE、查询、入库、页面托管
+auth.py                 密码哈希、会话、权限依赖、审计写入
+auth_routes.py          登录/账号管理/管理员日志接口
+agent.py                药品抽取与增量更新主流程
+nmpa_source.py          NMPA 境外/境内查询
+cde_source.py           CDE 说明书 + Edge CDP 浏览器驱动
+browser_search.py       真浏览器搜 Bing（说明书发现）
+catalog_source.py       中国上市药品目录集
+dxy_source.py           丁香园用药助手
+baike_source.py         百度百科
+ypk39_source.py         39 药品通
+radical_equiv.py        Unicode 部首等价表（生成物）
 models.py / db.py       SQLAlchemy 模型与 Session
-build_dict.py           由医保 CSV 生成 nhi_dictionary.json
+build_dict.py           由年度医保目录 xlsx 生成 nhi_dictionary.json
+indication_regex.py     说明书/医保材料适应症解析
+indication_llm.py       简称/分型 think 模型归一
+index.html              药品库主页面
+admin.html              管理后台（日志与账号）
+login.html              登录页
+change-password.html    修改密码页
+market.html             市场信息页
 market_module/          市场数据模块
-index.html              主页面
-market.html             市场页面
-tests/                  离线冒烟测试
+scripts/manage_users.py 命令行建号/重置密码
+docs/images/            流程图与架构图
+tests/                  离线测试
 ```
-
-## API
-
-- `GET /query/stream?drug_names=药A,药B`：SSE 查询流
-- `GET /drugs`：药品行列表
-- `GET /docs`：FastAPI 自动文档
-
-## 开发约定
-
-- 不提交 `.env`、`*.db*`、`venv/`、原始 PDF/PPT、`nhi_excels/`、`nhsa_split/`。
-- 外部数据保留来源 URL；没有来源的字段留空，不编造。
-- 修改抽取字段时同步检查 `agent.py`、`models.py` 和前端列定义。
-- 改完代码至少跑 `ruff check .` 和 `pytest -q`，再提交。
-- 提交前用 `git diff` 检查，不要把密钥或本地数据带进去。
 
 ## 已知限制
 
-- **NHSA**：同一药品通常有 PDF 和 PPT 两份材料；PDF 第一页常含首次上市时间、
-  注册规格、拟新增适应症和用法用量，不能只读 PPT。PDF/PPT 优先读文本层，
-  扫描件才回退视觉模型。
-- **CDE**：存在反爬，说明书链接可能为空，不应阻塞主流程。
-- **SSE**：查询流会保持长连接；反向代理需要关闭缓冲。
-- **SQLite**：单机使用；多进程写入需要额外并发控制。
+- **运行环境**：浏览器自动化依赖 Windows + Edge + 桌面会话；纯 Linux 服务器需要重新适配
+- **浏览器代理**：NMPA/CDE/用药助手等共享一个 `.edge-profile`，需要在本机维护登录态
+- **SQLite**：单进程单机使用；多进程写入需要额外并发控制
+- **局域网安全**：当前默认 HTTP；正式多机使用建议加 Caddy/Nginx HTTPS 反向代理和防火墙限制
+- **前端依赖**：页面仍从 `unpkg.com` 引入 Vue / Element Plus / Tabulator / XLSX，弱网或外网受限时首屏会变慢；后续应本地化这些静态资源
+- **外部站点**：NMPA、CDE、用药助手有反爬/登录态，失败时自动降级留空，不阻塞主流程
+- **账号体系**：目前是本地用户名/密码，没有接入企业微信/LDAP/SSO
 
 ## Roadmap
 
-- [ ] 获批时间的证据裁决：当前仍有记录为空，计划改成「引文 + 双来源」判定
-- [ ] 简称 / 分型按疾病词表做二次归一，减少同义写法
-- [ ] 向量检索：当前规模下字典 + 别名足够，超过一定量级再引入
-- [ ] 多用户权限与操作审计
+- [x] 多用户登录、角色权限、操作审计、管理员日志页
+- [x] 无草稿模式：结果只在前端，点入库写 APPROVED
+- [x] 已在库药品增量查询
+- [x] 全局查询队列、Edge 常驻复用
+- [ ] 前端依赖本地化（移除 unpkg CDN 依赖）
+- [ ] HTTPS 反向代理一键部署与账号 SSO
+- [ ] 更细的逐字段证据链/冲突表
+- [ ] 自动备份与告警推送（API 欠费、队列积压、浏览器异常）
 
 ## 相关文档
 
-- [`AGENTS.md`](AGENTS.md)：项目内的开发约定与目录说明。
-- [`docs/nhi_normalization_spec.md`](docs/nhi_normalization_spec.md)：医保目录名称归一规则。
-- [`HANDOFF.md`](HANDOFF.md)：当前进度与已知缺口（持续更新）。
+- [`AGENTS.md`](AGENTS.md)：项目内的开发约定与目录说明
+- [`docs/nhi_normalization_spec.md`](docs/nhi_normalization_spec.md)：医保目录名称归一规则
 
-## 成本与用量（P0）
+## 成本与用量
 
 每次 LLM / 搜索调用都会写一条记录，用于核算单药成本、定位高消耗阶段。
 
-- 表：`llm_usage`、`search_usage`（`init_db()` 自动创建，不动 `drugs`）
+- 表：`llm_usage`、`search_usage`
 - 接口：
-  - `GET /stats/cost?days=7`：按模型 / 阶段 / 药品聚合
-  - `GET /stats/usage?limit=50`：最近调用明细
-- 价目表：`config.LLM_PRICES`、`config.SEARCH_PRICES`（2026-11 官方价，改价只改这里）
+  - `GET /stats/cost?days=7`
+  - `GET /stats/usage?limit=50`
+- 价目表：`config.LLM_PRICES`、`config.SEARCH_PRICES`
 - 开关：`USAGE_LOG_ENABLED=0`、`SNAPSHOT_ENABLED=0`
 - 快照：`snapshots/`（搜索命中、LLM 输入输出、PDF/PPT 字节），已加入 `.gitignore`
-
-### 切换模型
-
-默认全部沿用 `MAIN_LLM_MODEL`。换千问时只改环境变量：
-
-```bash
-EXTRACT_MODEL=qwen3.8-flash
-SHORT_MODEL=qwen3.7-flash
-THINK_MODEL=qwen3.8-flash
-QWEN_LLM_API_KEY=...   # 默认复用 VISION_API_KEY
-```
-
-### 离线工具
-
-```bash
-# 只读：存量简称/分型回填预演，出 diff 报告
-./venv/bin/python scripts/backfill_diff.py
-
-# 冻结当前输出作为基线（不是正确答案）
-./venv/bin/python scripts/make_baseline.py
-
-# 用快照回放一次查询（不联网、不付费）
-./venv/bin/python scripts/replay_query.py 替雷利珠单抗
-```
-
-> 注意：回放会跳过 VLM（用空结果代替），只验证“正则 + 组装”链路；需要完整回放时先正常跑一次生成快照。
-
-## Docker
-
-```bash
-cp .env.example .env   # 填 key
-mkdir -p docker-data snapshots reports
-cp drug_agent.db docker-data/drug_agent.db   # 可选：复用现有库
-docker compose up -d --build
-```
-
-API：<http://localhost:8000>；前端直接打开 `index.html`，或 `docker compose --profile web up -d` 用 8080。
-详见 [docker/README.md](docker/README.md)。
