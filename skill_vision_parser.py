@@ -130,6 +130,17 @@ def _extract_pdf_key_info(pdf_bytes: bytes) -> dict:
             m_no = re.search(r"注册证号/批准文号\s*\n?\s*([^\n]{1,60})", full_text)
             if m_no:
                 res["approval_number"] = m_no.group(1).strip()
+
+            # 参照药品（生物类似药的申报材料必填）：「利妥昔单抗（同原研美罗华）」
+            # 「参照药品选择理由：原研利妥昔单抗（美罗华）」
+            for pat in (
+                r"参照药品名称[^（(]{0,20}[（(]同原研([\u4e00-\u9fa5]{2,10})[）)]",
+                r"原研[\u4e00-\u9fa5]{0,15}[（(]([\u4e00-\u9fa5]{2,10})[）)]",
+            ):
+                m_ref = re.search(pat, clean_text)
+                if m_ref:
+                    res["reference_brand"] = m_ref.group(1).strip()
+                    break
     except Exception as e:
         logger.warning(f"PDF 本地解析失败: {e}")
     return res
@@ -229,6 +240,35 @@ def _extract_brand_from_text(clean_text: str) -> str:
     return ""
 
 
+PPT_GUIDE_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z0-9（）()]{2,24})[：:]\s*《([^》]{4,60})》\s*([^。\n]{0,140})"
+)
+
+
+def _extract_ppt_guidelines_local(text: str) -> list[dict]:
+    """从 PPT 文本里直读「病名：《指南名》推荐 级别」。
+
+    PPT 里这张表格式很规整，正则比 LLM 可靠——LLM 会把「初治滤泡性淋巴瘤」
+    抽成「滤泡性淋巴瘤」，把「初治/维持」这种关键限定丢掉。
+    """
+    out = []
+    for m in PPT_GUIDE_RE.finditer(text):
+        disease = m.group(1).strip(" 　-—·")
+        name = m.group(2).strip()
+        rec = m.group(3).strip(" ，,。；;")
+        if len(disease) < 3 or not name:
+            continue
+        # 病名要像个病名，不能是「药品基本信息」这种栏目标题；
+        # 「慢性淋巴细胞白血病（CLL）」这种带英文缩写的，先去掉括号再判
+        core = re.sub(r"[（(][^）)]*[）)]$", "", disease)
+        if not re.search(r"(癌|瘤|白血病|病|炎|综合征|哮喘|皮炎|感染|硬化|衰竭)$", core):
+            continue
+        if core in {"通用名", "商品名", "药品名称", "适应症"}:
+            continue
+        out.append({"indication_short": disease, "name": name, "recommendation": rec})
+    return out
+
+
 def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     res = {}
     text = _collect_ppt_text(ppt_bytes)
@@ -243,6 +283,25 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     brand = _extract_brand_from_text(clean_text)
     if brand:
         res["brand_name"] = brand
+
+    # 指南优先用本地正则（自带病名，格式规整），LLM 只作兜底
+    local_guides = _extract_ppt_guidelines_local(text)
+    if local_guides:
+        res["guidelines"] = local_guides
+        res["_guidelines_local"] = True
+
+    # PPT 首页「药品基本信息」里有这几项，之前全被丢掉了
+    m_spec = re.search(r"注册规格[：:]\s*([^\n【]{3,60})", text)
+    if m_spec:
+        res["specification"] = re.sub(r"\s+", "", m_spec.group(1))[:100]
+    # 注意：申报材料里的「中国大陆首次上市时间」是**通用名**层面的（利妥昔单抗=2000年4月），
+    # 生物类似药不能直接用它当自己的上市时间
+    m_first = re.search(r"(?:中国大陆)?首次上市时间[：:]\s*((?:19|20)\d{2})\s*年\s*(\d{1,2})?", clean_text)
+    if m_first:
+        res["generic_first_listing"] = f"{m_first.group(1)}-{int(m_first.group(2) or 1):02d}"
+    m_ref = re.search(r"参照药品(?:建议)?[：:]\s*([\u4e00-\u9fa5A-Za-z]{2,20})", clean_text)
+    if m_ref:
+        res["reference_brand"] = re.sub(r"[®™]", "", m_ref.group(1)).strip()
 
     try:
         prompt = f"""请仔细阅读以下 PPT 原文（含表格内容），提取两类信息，严格输出 JSON：
@@ -264,7 +323,7 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
         res_json = _clean_parse_json(result.text)
         if res_json.get("indication_approval_times"):
             res["indication_approval_times"] = res_json["indication_approval_times"]
-        if res_json.get("guidelines"):
+        if res_json.get("guidelines") and not res.get("_guidelines_local"):
             res["guidelines"] = res_json["guidelines"][:30]
     except Exception as e:
         logger.warning(f"PPT 大模型抽取失败: {e}")
@@ -286,6 +345,52 @@ def _extract_body_info(pdf_bytes: bytes) -> dict:
         raise
     except: return {}
 
+def _extract_new_indication_dates(pdf_bytes: bytes) -> list[dict]:
+    """从「新增适应症或功能主治」表里抽（适应症文本, 获批时间）。
+
+    申报材料里这张表最常见的形式是：
+        非霍奇金淋巴瘤：初治滤泡性淋巴瘤患者…  | 2020-09-30 | 维持治疗：…
+        慢性淋巴细胞白血病：与氟达拉滨…      | 2020-09-30 | 利妥昔单抗和FC…
+    PDF 抽出来是线性的，所以按「日期前面的那段文字」来配。
+    """
+    out: list[dict] = []
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            text = _normalize_compat("\n".join(page.get_text() for page in doc))
+        # 表头是「新增适应症或功能主治 / 获批时间 / 用法用量」三连，正文按行排：
+        #   适应症文本 → 日期 → 用法用量 → 下一行适应症文本…
+        m = re.search(
+            r"新增适应症或功能主治[\s\S]{0,100}?获批时间[\s\S]{0,100}?用法用量([\s\S]*?)"
+            r"(?:参照药品名称|现行医保目录|说明书全部适应症|说明书用法用量)",
+            text,
+        )
+        if not m:
+            return out
+        block = m.group(1)
+        prev = 0
+        for dm in re.finditer(r"((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})", block):
+            chunk = re.sub(r"\s+", "", block[prev: dm.start()])
+            prev = dm.end()
+            # 同一块里若混进了上一行的「用法用量」，取最后一个句号之后的部分
+            head = re.split(r"[。；]", chunk)[-1]
+            head = head[-120:]
+            if len(head) < 6:
+                continue
+            # 老 PDF 的「风」常是康熙部首 ⻛，统一成正常字，否则和适应症名匹配不上
+            try:
+                from indication_regex import _RADICAL_OVERRIDE
+                head = "".join(_RADICAL_OVERRIDE.get(ch, ch) for ch in head)
+            except Exception:  # noqa: BLE001
+                pass
+            out.append({
+                "text": head,
+                "date": f"{dm.group(1)}-{int(dm.group(2)):02d}",
+            })
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"新增适应症获批时间解析失败: {e}")
+    return out
+
+
 def extract_medical_pdf_vision(pdf_bytes: bytes | None, ppt_bytes: bytes | None = None) -> dict:
     res = {"cover_drug_name": "", "manufacturer": "", "registration_category": "", 
            "china_approval_date": "", "dosage_form": "", "specification": "", 
@@ -303,6 +408,9 @@ def extract_medical_pdf_vision(pdf_bytes: bytes | None, ppt_bytes: bytes | None 
         ppt_res = _extract_ppt_info(ppt_bytes)
         if ppt_res.get("brand_name") and not res.get("brand_name"): res["brand_name"] = ppt_res["brand_name"]
         if ppt_res.get("registration_category") and not res.get("registration_category"): res["registration_category"] = ppt_res["registration_category"]
+        if ppt_res.get("specification") and not res.get("specification"): res["specification"] = ppt_res["specification"]
+        if ppt_res.get("reference_brand") and not res.get("reference_brand"): res["reference_brand"] = ppt_res["reference_brand"]
+        if ppt_res.get("generic_first_listing"): res["generic_first_listing"] = ppt_res["generic_first_listing"]
         if ppt_res.get("indication_approval_times"): res["indication_approval_times"] = ppt_res["indication_approval_times"]
         if ppt_res.get("guidelines"): res["guidelines"] = ppt_res["guidelines"]
     return res

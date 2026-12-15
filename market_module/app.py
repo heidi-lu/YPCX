@@ -1,5 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import List, Optional
@@ -13,9 +12,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # 👇 强行导入 engine 和 MarketBase
 from market_module.models import MarketInsight, SessionLocalMarket, MarketBase, engine
 import llm_client
+from auth import actor_snapshot, require_user, write_audit
 
 app = FastAPI(title="市场信息独立服务")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # 👇 核心修复：服务启动时强行建表
 @app.on_event("startup")
@@ -70,7 +69,8 @@ def fetch_web_content(url: str) -> str:
 
 # ================= 接口 1：查询市场大盘 =================
 @app.get("/api/market_facts")
-def get_market_facts(keyword: str = "", year: str = "", db: Session = Depends(get_market_db)):
+def get_market_facts(keyword: str = "", year: str = "", db: Session = Depends(get_market_db),
+                     current_user=Depends(require_user)):
     try:
         query = db.query(MarketInsight)
         
@@ -109,7 +109,8 @@ def get_market_facts(keyword: str = "", year: str = "", db: Session = Depends(ge
 
 # ================= 接口 2：单条入库 =================
 @app.post("/api/market_facts")
-def insert_market_fact(data: MarketDataIn, db: Session = Depends(get_market_db)):
+def insert_market_fact(data: MarketDataIn, request: Request, db: Session = Depends(get_market_db),
+                       current_user=Depends(require_user)):
     try:
         existing = db.query(MarketInsight).filter(
             MarketInsight.generic_name == data.generic_name,
@@ -125,16 +126,25 @@ def insert_market_fact(data: MarketDataIn, db: Session = Depends(get_market_db))
             db.add(MarketInsight(**data.model_dump()))
         
         db.commit()
+        write_audit(
+            "market_insert", actor=actor_snapshot(current_user), request=request,
+            resource_type="market", drug_name=data.generic_name, row_count=1,
+            message=f"市场数据入库 {data.generic_name} {data.metric_year}",
+        )
         return {"status": "success", "message": "入库成功"}
     except Exception as e:
         db.rollback()
         import traceback
         traceback.print_exc()
+        write_audit(
+            "market_insert", actor=actor_snapshot(current_user), request=request,
+            resource_type="market", drug_name=data.generic_name, status="error", message=str(e),
+        )
         raise HTTPException(status_code=500, detail=f"入库失败: {str(e)}")
 
 # ================= 接口 3：AI 智能解析文本/链接 =================
 @app.post("/api/parse_article")
-def parse_article(req: ParseReq):
+def parse_article(req: ParseReq, request: Request, current_user=Depends(require_user)):
     content = req.text
     source_url = ""
     
@@ -188,9 +198,22 @@ def parse_article(req: ParseReq):
         if source_url:
             for item in extracted_list:
                 item["source_url"] = source_url
-                
+        write_audit(
+            "market_parse", actor=actor_snapshot(current_user), request=request,
+            resource_type="market", row_count=len(extracted_list),
+            message=f"解析市场文章，提取 {len(extracted_list)} 条",
+        )
         return {"status": "success", "data": extracted_list}
     except Exception as e:
         import traceback
         traceback.print_exc()
+        write_audit(
+            "market_parse", actor=actor_snapshot(current_user), request=request,
+            resource_type="market", status="error", message=str(e),
+        )
+        if "欠费" in str(e):
+            write_audit(
+                "api_alert", actor=actor_snapshot(current_user), request=request,
+                resource_type="api", status="error", message=str(e),
+            )
         raise HTTPException(status_code=500, detail=str(e))

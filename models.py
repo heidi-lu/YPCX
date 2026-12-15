@@ -23,6 +23,7 @@ class Drug(Base):
     approval_country = Column(String(50), default="中国")
     
     china_approval_date = Column(String(100), default="")          # 药品上市时间
+    approval_year = Column(String(20), default="")                 # NMPA 批准药品上市年份
     indication_approval_date = Column(String(100), default="")     # 适应症获批时间
     indication_approval_source = Column(String(500), default="")   # 获批时间来源 URL（外部数据必须留源）
     drug_insurance_date = Column(String(100), default="")          # 药品（通用名）最早进医保时间
@@ -51,6 +52,9 @@ class Drug(Base):
     # 👇 彻底移除 market_data (JSON) 字段
     nhsa_pdf_url = Column(String(500), default="")
     nhsa_ppt_url = Column(String(500), default="")
+    manual_url = Column(String(500), default="")      # CDE 上市药品信息·说明书详情页
+    data_note = Column(String(300), default="")       # 数据来源说明（如「上市时间较早，仅返回进口原研药信息」）
+    data_source = Column(String(500), default="")     # 上市时间等关键字段的来源链接
     fetch_time = Column(String(50), default="")
 
     status = Column(String(20), default="MACHINE")
@@ -114,3 +118,59 @@ class Feedback(Base):
     source = Column(String(500))
     time = Column(String(50))
     created_at = Column(DateTime, default=datetime.now)
+
+
+class User(Base):
+    """系统账号。管理员 / 普通员工两级。"""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(100), unique=True, index=True, nullable=False)
+    password_hash = Column(String(500), nullable=False)
+    role = Column(String(20), nullable=False, default="user")  # admin / user
+    is_active = Column(Boolean, nullable=False, default=True)
+    must_change_password = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class UserSession(Base):
+    """登录会话。Cookie 里放随机 token，库里只存 token 的哈希。"""
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    token_hash = Column(String(128), unique=True, index=True, nullable=False)
+    csrf_token = Column(String(128), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    last_seen_at = Column(DateTime, default=datetime.now)
+    expires_at = Column(DateTime, nullable=False)
+    ip = Column(String(100), default="")
+    user_agent = Column(String(500), default="")
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class AuditLog(Base):
+    """业务审计日志。只追加，管理员可查看/导出。"""
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(100), default="", index=True)
+    role = Column(String(20), default="")
+    action = Column(String(60), nullable=False, index=True)
+    resource_type = Column(String(60), default="")
+    resource_id = Column(String(100), default="")
+    drug_name = Column(String(300), default="")
+    batch_id = Column(String(100), default="", index=True)
+    request_id = Column(String(80), default="")
+    ip = Column(String(100), default="")
+    method = Column(String(10), default="")
+    path = Column(String(300), default="")
+    status = Column(String(20), default="ok")
+    message = Column(Text, default="")
+    row_count = Column(Integer, default=0)
+    before_json = Column(Text, default="")
+    after_json = Column(Text, default="")
+    extra_json = Column(Text, default="")

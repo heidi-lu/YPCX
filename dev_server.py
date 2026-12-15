@@ -1,4 +1,5 @@
 """Local development launcher: uvicorn reload, but ignore venv changes."""
+import os
 import sys
 
 from uvicorn.supervisors.watchfilesreload import FileFilter
@@ -21,4 +22,6 @@ if __name__ == "__main__":
         raise SystemExit("usage: dev_server.py <app> <port>")
     import uvicorn
 
-    uvicorn.run(sys.argv[1], host="127.0.0.1", port=int(sys.argv[2]), reload=True)
+    # 默认监听局域网（账号登录后同一 Wi-Fi 的电脑可访问）；只允许本机时设 YPCX_HOST=127.0.0.1
+    host = os.getenv("YPCX_HOST", "0.0.0.0")
+    uvicorn.run(sys.argv[1], host=host, port=int(sys.argv[2]), reload=True)

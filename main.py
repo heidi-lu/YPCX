@@ -2,11 +2,11 @@ import json
 import asyncio
 import os
 import re
+import uuid
 import unicodedata
 import logging
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
@@ -14,14 +14,26 @@ from datetime import datetime, timedelta
 
 from config import QUERY_CONCURRENCY, QUERY_MAX_BATCH, INDICATION_DICTS, INSURANCE_ALIASES, LLM_OVERWRITE_APPROVED
 from db import init_db, get_db, SessionLocal
-from models import Drug, Feedback
+from models import AuditLog, Drug, Feedback
 import usage_store
-from agent import fetch_new_drug, update_existing_drug, normalize_manufacturer, normalize_specification, _normalize_disease_with_dict
+from auth import actor_snapshot, require_admin, require_user, write_audit
+from auth_routes import router as auth_router
+from agent import (
+    fetch_new_drug,
+    update_existing_drug,
+    normalize_manufacturer,
+    normalize_specification,
+    variant_normalized_name,
+    _normalize_disease_with_dict,
+)
+import cde_source
+from market_module.app import app as market_app
 from disease_terms import DISEASE_ALIASES, DISEASE_VARIANTS
 
 os.environ["ANYIO_BACKEND"] = "asyncio"
 
 logger = logging.getLogger(__name__)
+AUDIT_RETENTION_DAYS = int(os.getenv("YPCX_AUDIT_RETENTION_DAYS", "180"))
 
 # 人工补全时不允许改的字段（PDF/医保/指南等权威字段）
 LOCKED_EDIT_FIELDS = {
@@ -31,15 +43,70 @@ LOCKED_EDIT_FIELDS = {
 }
 
 app = FastAPI(title="药品信息查询")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _page_file(name: str) -> FileResponse:
+    return FileResponse(os.path.join(BASE_DIR, name), media_type="text/html")
+
+
+@app.get("/", include_in_schema=False)
+def page_index():
+    return _page_file("index.html")
+
+
+@app.get("/index.html", include_in_schema=False)
+def page_index_file():
+    return _page_file("index.html")
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/login.html", include_in_schema=False)
+def page_login():
+    return _page_file("login.html")
+
+
+@app.get("/change-password", include_in_schema=False)
+@app.get("/change-password.html", include_in_schema=False)
+def page_change_password():
+    return _page_file("change-password.html")
+
+
+@app.get("/admin", include_in_schema=False)
+@app.get("/admin.html", include_in_schema=False)
+def page_admin():
+    return _page_file("admin.html")
+
+
+@app.get("/market.html", include_in_schema=False)
+def page_market():
+    return _page_file("market.html")
+
+
+app.include_router(auth_router)
+app.mount("/market-api", market_app)
 
 NHI_DICT, _NHI_INDEX, _NHI_ALIAS, _NHI_ALIAS_NAME, _NHI_NORM, _NHI_NORM_NAME = {}, {}, {}, {}, {}, {}
+_NHI_BASE = {}   # 去掉末端剂型词后的药名 -> [完整键]，用于跨剂型查找
+
+# 剂型词尾：只用于「把药名末尾的剂型剥掉再比」，不参与建库
+_FORM_WORD_RE = re.compile(
+    r"(?:口服溶液剂|口服混悬剂|干混悬剂|口服液体剂|注射剂|注射液|滴眼剂|滴鼻剂|滴耳剂|喷雾剂|"
+    r"气雾剂|凝胶剂|洗剂|搽剂|栓剂|散剂|丸剂|片剂|胶囊剂|颗粒剂|糖浆剂|胶剂|膏剂|贴剂|膜剂|"
+    r"涂剂|糊剂|软胶囊|硬胶囊|胶丸|滴丸|口服液|颗粒|胶囊|片|丸|散|膏|栓|贴|酊|露|茶|酒|锭|丹|曲|饮)$"
+)
 
 
 def _norm_key(value: str) -> str:
     text = unicodedata.normalize("NFKC", str(value or ""))
     text = text.replace("（", "(").replace("）", ")")
     return re.sub(r"\s+", "", text)
+
+
+def _base_name(value: str) -> str:
+    """去掉药名末尾的剂型词：金莲花片 -> 金莲花；金莲花 -> 金莲花。"""
+    text = _norm_key(re.sub(r"[（(][^）)]*[）)]", "", str(value or "")))
+    return _FORM_WORD_RE.sub("", text) or text
 
 
 def _load_dict():
@@ -51,6 +118,7 @@ def _load_dict():
             _NHI_INDEX.setdefault(name, []).append(k)
             _NHI_NORM[_norm_key(k)] = k
             _NHI_NORM_NAME.setdefault(_norm_key(name), []).append(k)
+            _NHI_BASE.setdefault(_base_name(name), []).append(k)
             form = value.get("dosage_form", "") if isinstance(value, dict) else ""
             for alias in (value.get("aliases", []) if isinstance(value, dict) else []):
                 alias_name = str(alias).strip()
@@ -66,11 +134,33 @@ def _load_dict():
 
 _load_dict()
 _save_lock = asyncio.Lock()
+_GLOBAL_QUERY_SEM = asyncio.Semaphore(max(1, int(os.getenv("QUERY_GLOBAL_CONCURRENCY", "1"))))
 
 @app.on_event("startup")
 def startup():
     init_db()
-    _cleanup_drafts()
+    try:
+        from market_module.models import MarketBase, engine as market_engine
+        MarketBase.metadata.create_all(bind=market_engine)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("市场库初始化失败: %s", exc)
+    try:
+        with SessionLocal() as s:
+            cutoff = datetime.now() - timedelta(days=AUDIT_RETENTION_DAYS)
+            s.query(AuditLog).filter(AuditLog.created_at < cutoff).delete(synchronize_session=False)
+            s.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("清理过期审计日志失败: %s", exc)
+    # 启动就把没入库的草稿全清掉：草稿只服务当前这次查询
+    _cleanup_drafts(all_drafts=True)
+
+
+@app.on_event("shutdown")
+def shutdown():
+    try:
+        cde_source.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("关闭浏览器失败: %s", exc)
 
 
 def _normalize_dosage_form(raw_form: str) -> str:
@@ -104,6 +194,18 @@ def _match_nhi(generic_name: str, dosage_form: str = ""):
 
     for k, v in NHI_DICT.items():
         if _norm_key(k.split("|")[0]) == norm_name: return v
+
+    # 跨剂型：药名末尾剂型不同也认（查「金莲花胶囊」→ 命中「金莲花片|片、胶囊、颗粒…」）
+    base_keys = _NHI_BASE.get(_base_name(raw_name)) or []
+    if base_keys:
+        want = _norm_key(dosage_form).rstrip("剂")
+        if want:
+            for k in base_keys:
+                forms = [f.strip() for f in re.split(r"[、,，/]", str(NHI_DICT[k].get("dosage_form") or "")) if f.strip()]
+                if want in {_norm_key(f).rstrip("剂") for f in forms}:
+                    return NHI_DICT[k]
+        if len(base_keys) == 1:
+            return NHI_DICT[base_keys[0]]
 
     clean_name = re.sub(r'[（(].*?[）)]', '', raw_name).strip()
     for k, v in NHI_DICT.items():
@@ -300,6 +402,42 @@ def _derive_insurance_year(nhi_data: dict, ind_short: str, approval_date: str, i
     return "未纳入医保"
 
 
+def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str) -> str:
+    """这个适应症进医保的状态文字：哪年进的、有没有退出。
+
+    输出形如 `2024年进入` / `2021年进入，2026年退出` / `未纳入`。
+    只保留这一个字段（日期不再单独出，避免两个字段打架）。
+    """
+    if not nhi_data:
+        return "未纳入"
+    timeline = nhi_data.get("restriction_timeline", {})
+    if not isinstance(timeline, dict) or not timeline:
+        return "未纳入"
+
+    years = sorted([int(y) for y in timeline if str(y).isdigit()])
+    if not years:
+        return "未纳入"
+
+    full = str(ind_full or "")
+    present: list[int] = []
+    for year in years:
+        raw = re.sub(r"\s+", "", str(timeline.get(str(year), "")))
+        # 「无限制」= 在目录内且不设支付限制
+        if raw in ("无限制", "无限"):
+            present.append(year)
+            continue
+        clauses = _restriction_clauses(timeline.get(str(year), ""))
+        if any(_clause_matches_indication(c, full, ind_name) for c in clauses):
+            present.append(year)
+
+    if not present:
+        return "未纳入"
+    first, last = present[0], present[-1]
+    if last >= max(years):
+        return f"{first}年进入"
+    return f"{first}年进入，{last + 1}年退出"
+
+
 def _restriction_clauses(restriction: str) -> list[str]:
     text = re.sub(r"^限\s*[：:]?", "", str(restriction or "").strip())
     if not text:
@@ -365,6 +503,16 @@ def _clause_conflicts(clause: str, full: str) -> bool:
     - 联合维迪西妥或 HER2 的新适应症，旧条款不含 HER2 就不是同一条。
     """
     c, f = str(clause), str(full)
+    # 早期 vs 晚期/转移 互斥：瑞波西利的「早期乳腺癌」不能被 2024 年
+    # 「局部晚期或转移性乳腺癌」那条条款命中（2026 年条款里两者都有，不算冲突）
+    f_early = "早期" in f and "晚期" not in f
+    c_early = "早期" in c and "晚期" not in c
+    f_late = "晚期" in f or "转移性" in f
+    c_late = "晚期" in c or "转移性" in c
+    if f_early and c_late and not c_early:
+        return True
+    if f_late and c_early and not c_late:
+        return True
     f_nonsq = "非鳞" in f
     f_sq = ("鳞状" in f or "鳞癌" in f) and not f_nonsq
     c_nonsq = "非鳞" in c
@@ -381,7 +529,11 @@ def _clause_conflicts(clause: str, full: str) -> bool:
 
 def _clause_matches_indication(clause: str, full: str, short: str = "") -> bool:
     terms = _status_terms(full, short)
-    if not any(term in clause for term in terms):
+    # 先用「最具体的病名」匹配：全称里既有「乳腺癌」又有「早期乳腺癌」时，
+    # 只认「早期乳腺癌」，否则会被 2024 年那条「晚期乳腺癌」条款误中
+    specific = [t for t in terms if not any(t != o and t in o for o in terms)]
+    # 先拿最具体的病名匹配；匹配不上再退回全部词（避免「治疗的套细胞淋巴瘤」这种长词卡死）
+    if not any(term in clause for term in specific) and not any(term in clause for term in terms):
         return False
     if _clause_conflicts(clause, full):
         return False
@@ -406,30 +558,12 @@ def _clause_matches_indication(clause: str, full: str, short: str = "") -> bool:
 
 
 def _insurance_status_text(nhi_data: dict, ind_full: str, ind_short: str) -> str:
-    """逐年匹配医保目录，输出“2021年进入，2026年退出”。"""
-    if not nhi_data:
-        return "未纳入"
-    timeline = nhi_data.get("restriction_timeline", {})
-    if not isinstance(timeline, dict) or not timeline:
-        return "未纳入"
-    years = sorted([int(y) for y in timeline if str(y).isdigit()])
-    if not years:
-        return "未纳入"
+    """逐年匹配医保目录，输出“2021年进入，2026年退出”。
 
-    full = str(ind_full or "")
-    present = []
-    for year in years:
-        clauses = _restriction_clauses(timeline.get(str(year), ""))
-        if any(_clause_matches_indication(c, full, ind_short) for c in clauses):
-            present.append(year)
-
-    if not present:
-        return "未纳入"
-    first, last = present[0], present[-1]
-    max_year = max(years)
-    if last >= max_year:
-        return f"{first}年进入"
-    return f"{first}年进入，{last + 1}年退出"
+    只是 `_insurance_result` 的文本部分（保留旧签名给老调用方/测试用），
+    日期和文字必须同源，避免再出现「日期 2024、文字 2022」。
+    """
+    return _insurance_result(nhi_data, ind_full, ind_short)
 
 
 def _indication_text_key(value) -> str:
@@ -494,9 +628,10 @@ def _save_rows(name: str, rows: list) -> list:
                 # 按“通用名+厂家+剂型+规格+全文”找已有行：简称改了也要更新旧行，而不是新建重复行
                 target_text = _indication_text_key(row.get("indication_full"))
                 if target_text:
+                    # 只按「通用名+商品名+厂家」+ 适应症全文判重：
+                    # 剂型/规格是后补的（网搜建档会补上），不能因为它们变了就再插一行
                     candidates = s.query(Drug).filter(
                         Drug.generic_name == k[0], Drug.brand_name == k[1], Drug.manufacturer == k[2],
-                        Drug.dosage_form == k[3], Drug.specification == k[4],
                     ).all()
                     # 优先匹配待审核行，其次才是已入库行
                     candidates.sort(key=lambda item: 0 if item.status == "DRAFT" else 1)
@@ -551,6 +686,33 @@ def _save_rows(name: str, rows: list) -> list:
         results = s.query(Drug).filter(Drug.id.in_(touched)).all() if touched else []
         return [_drug_to_dict(d) for d in results]
 
+def _clamp_drug_insurance_date(china_approval_date: str, nhi_data: dict) -> str:
+    """药品进医保时间不能早于该产品上市时间。
+
+    字典里的 first_execution_date 是**通用名**层面的（美罗华 2017 年进医保），
+    但同通用名的生物类似药可能 2020 年才上市——直接套用会出现"2020 上市、2017 进医保"
+    这种自相矛盾。这里按上市时间往后找第一个执行年。
+    """
+    base = nhi_data.get("first_execution_date") or nhi_data.get("first_year", "")
+    if not base or not china_approval_date:
+        return base
+    m_app = re.search(r"(\d{4})", str(china_approval_date))
+    if not m_app:
+        return base
+    app_year = int(m_app.group(1))
+    m_base = re.search(r"(\d{4})", str(base))
+    if m_base and int(m_base.group(1)) >= app_year:
+        return base
+
+    timeline = nhi_data.get("restriction_timeline") or {}
+    execution_dates = nhi_data.get("execution_dates") or {}
+    years = sorted(int(y) for y in timeline if str(y).isdigit() and int(y) >= app_year)
+    if years:
+        first = str(years[0])
+        return execution_dates.get(first, f"{first}年")
+    return "未纳入医保"
+
+
 def _insurance_price_text(nhi_data: dict) -> str:
     if not nhi_data:
         return ""
@@ -586,6 +748,11 @@ def _clamp_indication_approval_date(ind_date: str, china_date: str, country: str
 def _optional_text(value) -> str:
     text = str(value or "").strip()
     return "" if text in {"未提供", "未提及", "未知", "暂无", "无"} else text
+
+
+def _year_of_text(value) -> int:
+    match = re.search(r"(19|20)\d{2}", str(value or ""))
+    return int(match.group(0)) if match else 0
 
 
 def _country_dedupe_rows(rows: list[dict]) -> list[dict]:
@@ -643,6 +810,10 @@ def _drop_covered_overseas_rows(rows: list[dict]) -> list[dict]:
     }
     result = []
     for row in rows:
+        if row.get("_placeholder"):
+            # 老药线没有适应症的行：只带厂家/剂型/说明书，不能被“海外泛指”规则误删
+            result.append(row)
+            continue
         if row.get("approval_country", "中国") == "中国":
             result.append(row)
             continue
@@ -665,11 +836,16 @@ def _generic_core(name: str) -> str:
 
 
 def _drop_web_covered_rows(rows: list[dict]) -> list[dict]:
-    """网搜产品补出来的适应症，若已被同通用名的官方档案行覆盖，就不重复显示。"""
-    official: dict[str, list[dict]] = {}
+    """网搜产品补出来的适应症，若**同一产品**的官方档案行已覆盖，就不重复显示。
+
+    只按「通用名 + 商品名」判重：不同商品名是不同的药（美罗华 vs 达伯华），
+    原研行的适应症被生物类似药"覆盖"是常态，不能因此把它删掉。
+    """
+    official: dict[tuple, list[dict]] = {}
     for row in rows:
         if row.get("nhsa_pdf_url") or row.get("nhsa_ppt_url"):
-            official.setdefault(_generic_core(row.get("generic_name")), []).append(row)
+            key = (_generic_core(row.get("generic_name")), str(row.get("brand_name") or "").strip())
+            official.setdefault(key, []).append(row)
     if not official:
         return rows
     result = []
@@ -678,7 +854,8 @@ def _drop_web_covered_rows(rows: list[dict]) -> list[dict]:
             result.append(row)
             continue
         core = _generic_core(row.get("generic_name"))
-        official_rows = official.get(core)
+        brand = str(row.get("brand_name") or "").strip()
+        official_rows = official.get((core, brand))
         if not official_rows:
             result.append(row)
             continue
@@ -734,6 +911,44 @@ def _drop_web_full_text_duplicates(rows: list[dict]) -> list[dict]:
             continue
         result.append(row)
     return result
+
+
+def _merge_spec_rows(rows: list[dict]) -> list[dict]:
+    """不分规格建档：同产品/同适应症的多条行合并规格，不合并成多个产品。"""
+    merged: dict[tuple, dict] = {}
+    order: list[tuple] = []
+    for row in rows or []:
+        key = (
+            str(row.get("generic_name") or ""),
+            str(row.get("brand_name") or ""),
+            str(row.get("manufacturer") or ""),
+            str(row.get("dosage_form") or ""),
+            str(row.get("indication_short") or ""),
+            str(row.get("indication_subtype") or ""),
+            str(row.get("indication_full") or ""),
+            str(row.get("approval_country") or ""),
+        )
+        if key not in merged:
+            merged[key] = dict(row)
+            order.append(key)
+            continue
+        base = merged[key]
+        parts = []
+        for spec in re.split(
+            r"[；;，,]+",
+            f"{base.get('specification') or ''}；{row.get('specification') or ''}",
+        ):
+            spec = spec.strip()
+            if spec and spec not in parts:
+                parts.append(spec)
+        if parts:
+            base["specification"] = "；".join(parts)
+        old_year = _year_of_text(base.get("approval_year"))
+        new_year = _year_of_text(row.get("approval_year"))
+        years = [y for y in (old_year, new_year) if y]
+        if years:
+            base["approval_year"] = str(min(years))
+    return [merged[k] for k in order]
 
 
 def flatten_to_rows(data: dict) -> list:
@@ -800,16 +1015,18 @@ def flatten_to_rows(data: dict) -> list:
             country = ind.get("approval_country", "中国")
             
             # 医保是中国医保；海外获批适应症不参与中国医保年份匹配
+            # 适应症进医保只留「状态文字」一个字段：哪年进的、有没有退出
             if country != "中国":
-                ind_ins_year = "不适用"
-            elif is_generic and not has_nhsa_file:
-                ind_ins_year = _derive_insurance_year(target_nhi, match_name, ind.get("approval_date", ""), is_generic=True, p0_ins_year=p0_ins_year) if target_nhi else "未纳入医保"
+                ind_ins_status = "不适用"
             else:
-                ind_ins_year = _derive_insurance_year(local_nhi, match_name, ind.get("approval_date", ""), is_generic=is_generic, p0_ins_year=p0_ins_year) if local_nhi else "未纳入医保"
+                nhi_obj = target_nhi if (is_generic and not has_nhsa_file) else local_nhi
+                ind_ins_status = (_insurance_result(nhi_obj, ind.get("indication_full", ""), match_name)
+                                  if nhi_obj else "未纳入")
             
             processed_inds.append({
                 "ind": ind, "ind_name": ind_name, "ind_subtype": ind_subtype,
-                "brand_name": row_brand, "country": country, "ind_ins_year": ind_ins_year,
+                "brand_name": row_brand, "country": country,
+                "ind_ins_status": ind_ins_status,
                 "_llm_indication": bool(ind.get("_llm_normalized")),
             })
 
@@ -819,6 +1036,7 @@ def flatten_to_rows(data: dict) -> list:
             "brand_name": product.get("brand_name", ""), "manufacturer": product.get("manufacturer", ""),
             "origin_type": product.get("origin_type", ""), 
             "china_approval_date": product.get("china_approval_date", ""),
+            "approval_year": product.get("approval_year", ""),
             "specification": product.get("specification", ""), "packaging_spec": product.get("packaging_spec", ""),
             "dosage_form": product.get("dosage_form", ""),
             "price_market": product.get("price_market", ""),
@@ -826,9 +1044,13 @@ def flatten_to_rows(data: dict) -> list:
             "origin_region": product.get("origin_region", ""),
             "nhsa_pdf_url": product.get("nhsa_pdf_url", ""),
             "nhsa_ppt_url": product.get("nhsa_ppt_url", ""),
+            "manual_url": product.get("manual_url", ""),
+            "data_note": product.get("data_note", ""),
             "insurance_category": nhi_for_base.get("insurance_category", "") if nhi_for_base else "",
             "insurance_restriction": nhi_for_base.get("latest_restriction", "") if nhi_for_base else "",
-            "drug_insurance_date": ((nhi_for_base.get("first_execution_date") or nhi_for_base.get("first_year", "")) if nhi_for_base else "未纳入医保"),
+            "drug_insurance_date": _clamp_drug_insurance_date(
+                product.get("china_approval_date", ""), nhi_for_base
+            ) if nhi_for_base else "未纳入医保",
             "fetch_time": data.get("fetch_time", "")
         }
 
@@ -841,9 +1063,9 @@ def flatten_to_rows(data: dict) -> list:
             ind_full = ind.get("indication_full", "")
             if country == "中国" and ind_full and not re.search(r"[\u4e00-\u9fa5]", ind_full):
                 continue
-            ind_ins_year = pi["ind_ins_year"]
             nhi_for_status = local_nhi or target_nhi
-            ind_ins_status = _insurance_status_text(nhi_for_status, ind.get("indication_full", ""), ind_name)
+            # 状态文字直接用上面那一次判断的结果（不再单独算一遍，否则会和日期对不上）
+            ind_ins_status = pi.get("ind_ins_status") or "未纳入"
             if country != "中国":
                 ind_ins_status = "不适用"
             elif ind_ins_status != "未纳入" and nhi_for_status:
@@ -859,20 +1081,59 @@ def flatten_to_rows(data: dict) -> list:
                 ind.get("approval_date", ""), base.get("china_approval_date", ""), country
             )
             ind_approval_source = str(ind.get("approval_source") or "") if ind_approval else ""
+            row_listing = base.get("china_approval_date", "")
+            approval_year = _year_of_text(base.get("approval_year", ""))
+            listing_year = _year_of_text(row_listing)
+            ins_year = _year_of_text(ind_ins_status)
+            notes = str(base.get("data_note") or "").strip()
+            old_drug = bool(
+                approval_year and (
+                    approval_year < 2010
+                    or (ins_year and ins_year < approval_year)
+                )
+            )
+            if not old_drug and approval_year and listing_year:
+                if re.match(r"^\s*(19|20)\d{2}", str(row_listing)) and listing_year < approval_year:
+                    row_listing = ""
+                    notes = "；".join(x for x in (notes, "上市时间早于批准年份，已留空") if x)
+            if country == "中国" and product.get("origin_type") == "原研" and ins_year and ind_approval:
+                if _year_of_text(ind_approval) >= ins_year:
+                    ind_approval = ""
+                    ind_approval_source = ""
+                    notes = "；".join(x for x in (notes, "适应症获批时间不早于进医保年份，已留空") if x)
+            if country == "中国" and product.get("origin_type") == "仿制" and ins_year and listing_year:
+                if listing_year > ins_year:
+                    ind_ins_status = ""
+                    notes = "；".join(x for x in (notes, "仿制上市时间晚于该行进医保年份，医保时间已留空") if x)
 
             rows.append({**base,
                 "brand_name": row_brand,
                 "specification": normalize_specification(ind.get("specification") or base.get("specification", "")),
+                "china_approval_date": row_listing,
+                "data_note": notes,
                 "indication_short": ind_name, "indication_subtype": ind_subtype,
                 "_llm_indication": pi.get("_llm_indication", False),
                 "indication_full": ind.get("indication_full", ind_name),
                 "approval_country": country,
                 "indication_approval_date": ind_approval,
                 "indication_approval_source": ind_approval_source,
-                "indication_insurance_date": ind_ins_year, "insurance_status_text": ind_ins_status, "dosage": full_dosage, 
-                "dosage_single": ind.get("dosage_single", ""), "frequency": ind.get("frequency", ""), 
-                "duration": ind.get("duration", ""), "route": ind.get("route", ""), 
+                "insurance_status_text": ind_ins_status, "dosage": full_dosage,
+                "dosage_single": ind.get("dosage_single", ""), "frequency": ind.get("frequency", ""),
+                "duration": ind.get("duration", ""), "route": ind.get("route", ""),
                 "guideline_name": g_names, "guideline_recommendation": g_recs
+            })
+        if not processed_inds:
+            # 老药线：说明书没拿到时适应症为空，但这一行本身（厂家/剂型/规格/说明书）要出，
+            # 否则前端只会显示「未查到」，看起来像没跑
+            rows.append({**base,
+                "indication_short": "", "indication_subtype": "", "indication_full": "",
+                "_llm_indication": False, "_placeholder": True,
+                # 能建档出来就说明在中国有批件，获批国家就是中国
+                "approval_country": "中国", "indication_approval_date": "",
+                "indication_approval_source": "", "insurance_status_text": "",
+                "dosage": "", "dosage_single": "", "frequency": "",
+                "duration": "", "route": "",
+                "guideline_name": "", "guideline_recommendation": "",
             })
     return _country_dedupe_rows(rows)
 
@@ -893,26 +1154,98 @@ def _known_indications(name: str) -> list[dict]:
         return []
 
 
-def _cleanup_drafts() -> None:
+def _library_rows_for_query(name: str) -> list[dict]:
+    """按用户输入的原名查 APPROVED：通用名或商品名，只做编码层归一，不互转。"""
+    key = re.sub(r"\s+", "", variant_normalized_name(name))
+    if not key:
+        return []
     try:
         with SessionLocal() as s:
-            cutoff = datetime.now() - timedelta(hours=24)
-            s.query(Drug).filter(Drug.status == "DRAFT", Drug.updated_at < cutoff).delete(synchronize_session=False)
+            rows = s.query(Drug).filter(Drug.status == "APPROVED").all()
+            matched = [
+                r for r in rows
+                if re.sub(r"\s+", "", variant_normalized_name(r.generic_name)) == key
+                or re.sub(r"\s+", "", variant_normalized_name(r.brand_name)) == key
+            ]
+            return [_drug_to_dict(r) for r in matched]
+    except Exception as e:
+        logger.warning(f"读取在库药品失败 {name}: {e}")
+        return []
+
+
+def _cleanup_drafts(all_drafts: bool = False) -> None:
+    """删掉待审核（DRAFT）行。
+
+    all_drafts=True：全部删（后端启动时用——没点「入库」的草稿一律不留）；
+    all_drafts=False：只删 24 小时前的旧草稿（查询时的兜底）。
+    """
+    try:
+        with SessionLocal() as s:
+            query = s.query(Drug).filter(Drug.status == "DRAFT")
+            if not all_drafts:
+                query = query.filter(Drug.updated_at < datetime.now() - timedelta(hours=24))
+            removed = query.delete(synchronize_session=False)
             s.query(Drug).filter(or_(Drug.status.is_(None), Drug.status.notin_(["DRAFT", "APPROVED"]))).delete(synchronize_session=False)
             s.commit()
+            if removed:
+                logger.info(f"🧹 清理待审核行 {removed} 条（{'全部' if all_drafts else '超过24小时'}）")
     except Exception as e:
         logger.warning(f"清理待审核失败: {e}")
 
 
+# 药名里允许：汉字/字母/数字/括号/间隔号/连字符/斜杠/百分号/希腊字母（中/长链脂肪乳、干扰素α2b、葡萄糖(5%)）
+# 这里用「黑名单」只去掉真正的排版特殊符号，免得把合法药名也洗掉
+_DRUG_NAME_OK_RE = re.compile(r"^[\u4e00-\u9fa5A-Za-z0-9（）()·\-/％%\u03b1-\u03c9]+$")
+_DRUG_NAME_BAD_RE = re.compile(
+    r"[，。、；：！？“”‘’《》〈〉【】〔〕「」『』～~`!@#$^&*+=|\\?<>\"'\t\r\n\x00-\x1f]"
+)
+_EMPTY_PAREN_RE = re.compile(r"[（(]\s*[）)]")
+_NAME_EDGE_RE = re.compile(r"^[\-·\s]+|[\-·\s]+$")
+
+
+def _strip_unbalanced_tail(text: str) -> str:
+    """去掉没配对的尾巴括号/横杠：'利妥昔单抗（' → '利妥昔单抗'。"""
+    while text and text[-1] in "（(-·":
+        text = text[:-1]
+    if text.count("（") + text.count("(") > text.count("）") + text.count(")"):
+        text = re.sub(r"[（(][^（()）]*$", "", text)
+    return text.strip()
+
+
+def is_valid_drug_name(name: str) -> bool:
+    """药名是否不含特殊符号（空格、逗号、引号、首尾横杠…）。"""
+    text = str(name or "").strip()
+    if len(text) < 2:
+        return False
+    if not _DRUG_NAME_OK_RE.fullmatch(text):
+        return False
+    return not re.search(r"^[-·]|[-·]$", text)
+
+def clean_drug_name(raw: str) -> str:
+    """药品名清洗：去掉特殊符号，只留药名里会出现的东西。
+
+    用户输入里常混进「利妥昔单抗-」「利妥昔单抗。」这种尾巴，拿去查医保局/药审中心
+    一条都查不到，所以入口就要清干净。
+    """
+    text = _DRUG_NAME_BAD_RE.sub("", str(raw or ""))
+    text = _EMPTY_PAREN_RE.sub("", text)
+    text = _NAME_EDGE_RE.sub("", text)
+    return _strip_unbalanced_tail(text)
+
+
 def split_drug_names(raw: str) -> list[str]:
-    """空格/逗号/顿号/分号/换行分隔的一大批药名，去重保序。"""
-    names = [n.strip() for n in re.split(r"[,，、;；\s]+", str(raw or "")) if n.strip()]
+    """空格/逗号/顿号/分号/换行分隔的一大批药名，清洗后去重保序。"""
+    names = [clean_drug_name(n) for n in re.split(r"[,，、;；\s]+", str(raw or ""))]
+    names = [n for n in names if len(n) >= 2]
     return list(dict.fromkeys(names))[:QUERY_MAX_BATCH]
 
 
 @app.get("/query/stream")
-async def query_stream(request: Request, drug_names: str):
-    _cleanup_drafts()
+async def query_stream(request: Request, drug_names: str, current_user=Depends(require_user)):
+    # 每次查询前先清掉上一轮的草稿：草稿只服务当次查询，不保留
+    _cleanup_drafts(all_drafts=True)
+    actor = actor_snapshot(current_user)
+    batch_id = uuid.uuid4().hex[:12]
     names = split_drug_names(drug_names)
     semaphore = asyncio.Semaphore(max(1, QUERY_CONCURRENCY))
     loop, queue = asyncio.get_running_loop(), asyncio.Queue()
@@ -921,32 +1254,111 @@ async def query_stream(request: Request, drug_names: str):
         asyncio.run_coroutine_threadsafe(queue.put({"type":"progress","drug":drug,"percent":percent,"stage":stage}), loop)
     
     async def process_drug(name):
-        async with semaphore:
-            return await _process_one(name)
+        progress_cb(name, 0, "排队中")
+        async with _GLOBAL_QUERY_SEM:
+            async with semaphore:
+                return await _process_one(name)
 
     async def _process_one(name):
         try:
+            existing = await loop.run_in_executor(None, _library_rows_for_query, name)
+            if existing:
+                # 已在库：先返回在库数据，再做增量检查（新厂家/新产品/原研新适应症）
+                await queue.put({"type": "cached", "drug": name, "data": existing})
+                progress_cb(name, 65, "检查 NMPA 新增厂家 / 原研新适应症")
+                updates = {}
+                try:
+                    updates = await loop.run_in_executor(
+                        None,
+                        lambda: update_existing_drug(
+                            name, existing, lambda p, s: progress_cb(name, p, s)
+                        ),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("在库查新失败 %s: %s", name, exc)
+                    write_audit(
+                        "query_update", actor=actor, request=request, drug_name=name,
+                        batch_id=batch_id, resource_type="drug", status="error", message=str(exc),
+                    )
+                new_products = (updates or {}).get("products") or []
+                new_rows = []
+                if new_products:
+                    upd_data = {
+                        "generic_name": name,
+                        "drug_type": "生物药/化学药",
+                        "products": new_products,
+                        "fetch_time": datetime.now().strftime("%Y-%m-%d"),
+                    }
+                    rows = await loop.run_in_executor(None, flatten_to_rows, upd_data)
+                    for row in rows:
+                        row["status"] = "DRAFT"
+                    # 无草稿：查询结果只回传前端，点「入库」才写数据库
+                    new_rows = _merge_spec_rows(rows)
+                final_rows = existing + (new_rows or [])
+                write_audit(
+                    "query", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                    resource_type="drug", status="ok", row_count=len(final_rows),
+                    message=f"在库查询 {name}，返回 {len(final_rows)} 行（新增 {len(new_rows)} 行）",
+                )
+                await queue.put({
+                    "type": "done", "drug": name, "data": final_rows,
+                    "generics_total": 0, "generics_added": 0, "generics_truncated": False,
+                    "query_name_used": "",
+                })
+                return
+
             known = await loop.run_in_executor(None, _known_indications, name)
             data = await loop.run_in_executor(
                 None, lambda: fetch_new_drug(name, lambda p, s: progress_cb(name, p, s), known_indications=known)
             )
             if "error" in data:
+                error_message = str(data["error"])
+                write_audit(
+                    "query", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                    resource_type="drug", status="error", message=error_message,
+                )
+                if "欠费" in error_message:
+                    write_audit(
+                        "api_alert", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                        resource_type="api", status="error", message=error_message,
+                    )
                 return await queue.put({"type":"biz_error","drug":name,"error":str(data["error"])})
 
-            # 查询结果存 DRAFT，便于补全；每次查询仍然重新抓，不读旧缓存。
+            # 无草稿：查询结果只回传前端，点「入库」才写数据库。
             rows = await loop.run_in_executor(None, flatten_to_rows, data)
             for row in rows:
                 row["status"] = "DRAFT"
-            async with _save_lock:
-                saved = await loop.run_in_executor(None, _save_rows, data.get("generic_name", name), rows)
+            saved = _merge_spec_rows(rows)
             if not saved:
                 logger.warning(f"查询 {name} 未返回任何行（官方材料/网搜均无可用数据）")
-            await queue.put({"type":"done","drug":name,"data":saved})
+            write_audit(
+                "query", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                resource_type="drug", status="ok", row_count=len(saved),
+                message=f"查询 {name}，返回 {len(saved)} 行",
+            )
+            await queue.put({
+                "type": "done", "drug": name, "data": saved,
+                # 仿制药提示用：境内共几家、是否被 5 家上限截断
+                "generics_total": int(data.get("generics_total") or 0),
+                "generics_added": int(data.get("generics_added") or 0),
+                "generics_truncated": bool(data.get("generics_truncated")),
+                # 原名查不到、改用编码归一后的名字查询时，前端要显示出来
+                "query_name_used": str(data.get("query_name_used") or ""),
+            })
         except Exception as e:
             logger.error(f"查询 {name} 严重报错: {e}", exc_info=True)
             message = str(e)
             if "视觉模型账户欠费" in message:
                 message = "视觉模型账户欠费，已停止查询；请充值后再试，未使用网搜兜底"
+            write_audit(
+                "query", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                resource_type="drug", status="error", message=message,
+            )
+            if "欠费" in message:
+                write_audit(
+                    "api_alert", actor=actor, request=request, drug_name=name, batch_id=batch_id,
+                    resource_type="api", status="error", message=message,
+                )
             await queue.put({"type":"biz_error","drug":name,"error":message})
 
     async def event_stream():
@@ -963,25 +1375,43 @@ async def query_stream(request: Request, drug_names: str):
             yield "event: close\ndata: {}\n\n"
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
+@app.get("/manual/{acceptid}")
+def get_manual(acceptid: str, request: Request, current_user=Depends(require_user)):
+    """把已收录的说明书 PDF 直接发给前端（CDE 的附件直链换会话会返回假文档，只能自己存一份）。
+
+    acceptid 有两种：CDE 的 acceptid（纯十六进制），以及厂家官网 PDF 的 v<hash>。
+    """
+    if not re.fullmatch(r"v?[0-9a-f]{8,64}", acceptid or ""):
+        raise HTTPException(status_code=400, detail="非法的说明书编号")
+    for suffix in (".pdf", ".doc"):
+        path = os.path.join(cde_source.MANUAL_DIR, f"{acceptid}{suffix}")
+        if os.path.isfile(path):
+            write_audit(
+                "manual_view", actor=actor_snapshot(current_user), request=request,
+                resource_type="manual", resource_id=acceptid, message=f"查看说明书 {acceptid}",
+            )
+            return FileResponse(path, filename=os.path.basename(path))
+    raise HTTPException(status_code=404, detail="说明书未收录")
+
 @app.get("/stats/cost")
-def stats_cost(days: int = 7):
+def stats_cost(days: int = 7, _admin=Depends(require_admin)):
     """近 N 天 LLM/搜索成本汇总（P0）。"""
     return usage_store.cost_summary(days=days)
 
 
 @app.get("/stats/usage")
-def stats_usage(limit: int = 50):
+def stats_usage(limit: int = 50, _admin=Depends(require_admin)):
     """最近调用明细，排查用。"""
     return usage_store.recent_usage(limit=limit)
 
 
 @app.get("/drugs")
-def list_drugs(db: Session = Depends(get_db)): 
+def list_drugs(db: Session = Depends(get_db), _user=Depends(require_user)):
     return [_drug_to_dict(r) for r in db.query(Drug).filter(Drug.status == "APPROVED").order_by(Drug.updated_at.desc()).all()]
 
 
 @app.post("/drugs")
-def create_drug(payload: dict, db: Session = Depends(get_db)):
+def create_drug(payload: dict, request: Request, db: Session = Depends(get_db), current_user=Depends(require_user)):
     """把前端临时行直接入库；同一身份已存在时转为 APPROVED。"""
     allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"}
     data = {k: v for k, v in (payload or {}).items() if k in allowed}
@@ -998,6 +1428,34 @@ def create_drug(payload: dict, db: Session = Depends(get_db)):
         Drug.indication_subtype == data.get("indication_subtype", ""),
         Drug.indication_full == data.get("indication_full", ""),
     ).first()
+    if not row:
+        # 不分规格建档：同产品同适应症只是规格不同，合并到同一行，规格用；拼接
+        row = db.query(Drug).filter(
+            Drug.generic_name == data.get("generic_name", ""),
+            Drug.brand_name == data.get("brand_name", ""),
+            Drug.manufacturer == data.get("manufacturer", ""),
+            Drug.dosage_form == data.get("dosage_form", ""),
+            Drug.indication_short == data.get("indication_short", ""),
+            Drug.indication_subtype == data.get("indication_subtype", ""),
+            Drug.indication_full == data.get("indication_full", ""),
+        ).first()
+        if row:
+            parts = []
+            for spec in re.split(
+                r"[；;，,]+",
+                f"{row.specification or ''}；{data.get('specification') or ''}",
+            ):
+                spec = spec.strip()
+                if spec and spec not in parts:
+                    parts.append(spec)
+            if parts:
+                data["specification"] = "；".join(parts)
+            old_year = _year_of_text(row.approval_year)
+            new_year = _year_of_text(data.get("approval_year"))
+            years = [y for y in (old_year, new_year) if y]
+            if years:
+                data["approval_year"] = str(min(years))
+    before = _drug_to_dict(row) if row else None
     if row:
         for key, value in data.items():
             setattr(row, key, value)
@@ -1007,11 +1465,46 @@ def create_drug(payload: dict, db: Session = Depends(get_db)):
     row.updated_at = datetime.now()
     db.commit()
     db.refresh(row)
+    write_audit(
+        "drug_update" if before else "drug_create",
+        actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, before=before, after=_drug_to_dict(row),
+        message=f"{'更新' if before else '新增'}药品 {row.generic_name}（入库）",
+    )
+    write_audit(
+        "approve", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, message=f"入库 {row.generic_name}",
+    )
     return _drug_to_dict(row)
 
 
+@app.post("/drugs/approve-rows")
+def approve_rows(payload: dict, request: Request, db: Session = Depends(get_db),
+                 current_user=Depends(require_user)):
+    """无草稿模式：前端把当前表格里的行整批提交，直接写入 APPROVED。"""
+    rows = (payload or {}).get("rows") or []
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="缺少 rows")
+    approved = []
+    errors = []
+    for row in rows[:500]:
+        if not isinstance(row, dict) or not str(row.get("generic_name") or "").strip():
+            errors.append({"generic_name": "", "error": "缺少通用名"})
+            continue
+        try:
+            approved.append(create_drug(row, request, db, current_user))
+        except HTTPException as exc:
+            errors.append({"generic_name": str(row.get("generic_name") or ""), "error": str(exc.detail)})
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            errors.append({"generic_name": str(row.get("generic_name") or ""), "error": str(exc)})
+    return {"approved": len(approved), "data": approved, "errors": errors}
+
+
 @app.post("/drugs/draft")
-def create_draft(payload: dict, db: Session = Depends(get_db)):
+def create_draft(payload: dict, request: Request, db: Session = Depends(get_db), current_user=Depends(require_user)):
     allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"}
     data = {k: v for k, v in (payload or {}).items() if k in allowed}
     if not data.get("generic_name"):
@@ -1038,16 +1531,23 @@ def create_draft(payload: dict, db: Session = Depends(get_db)):
     row.updated_at = datetime.now()
     db.commit()
     db.refresh(row)
+    write_audit(
+        "draft_create", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, after=_drug_to_dict(row), message=f"新增草稿 {row.generic_name}",
+    )
     return _drug_to_dict(row)
 
 
 @app.patch("/drugs/{drug_id}/draft")
-def update_draft(drug_id: int, payload: dict, db: Session = Depends(get_db)):
+def update_draft(drug_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                 current_user=Depends(require_user)):
     row = db.query(Drug).filter(Drug.id == drug_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="药品不存在")
     if row.status == "APPROVED":
         return _drug_to_dict(row)
+    before = _drug_to_dict(row)
     allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"} - LOCKED_EDIT_FIELDS
     for key, value in (payload or {}).items():
         if key in allowed:
@@ -1056,11 +1556,17 @@ def update_draft(drug_id: int, payload: dict, db: Session = Depends(get_db)):
     row.updated_at = datetime.now()
     db.commit()
     db.refresh(row)
+    write_audit(
+        "draft_update", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, before=before, after=_drug_to_dict(row), message=f"修改草稿 {row.generic_name}",
+    )
     return _drug_to_dict(row)
 
 
 @app.post("/drugs/{drug_id}/approve")
-def approve_drug(drug_id: int, db: Session = Depends(get_db)):
+def approve_drug(drug_id: int, request: Request, db: Session = Depends(get_db),
+                 current_user=Depends(require_user)):
     row = db.query(Drug).filter(Drug.id == drug_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="药品不存在")
@@ -1068,11 +1574,17 @@ def approve_drug(drug_id: int, db: Session = Depends(get_db)):
     row.updated_at = datetime.now()
     db.commit()
     db.refresh(row)
+    write_audit(
+        "approve", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, message=f"入库 {row.generic_name}",
+    )
     return _drug_to_dict(row)
 
 
 @app.post("/drugs/approve-all")
-def approve_all(payload: dict, db: Session = Depends(get_db)):
+def approve_all(payload: dict, request: Request, db: Session = Depends(get_db),
+                current_user=Depends(require_user)):
     """一键入库：把前端当前表格里的待审核数据批量改为 APPROVED。"""
     raw_ids = (payload or {}).get("ids") or []
     ids = [int(i) for i in raw_ids if str(i).isdigit()][:500]
@@ -1084,15 +1596,22 @@ def approve_all(payload: dict, db: Session = Depends(get_db)):
         row.status = "APPROVED"
         row.updated_at = now
     db.commit()
+    write_audit(
+        "approve_all", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", row_count=len(rows), extra={"ids": [r.id for r in rows]},
+        message=f"批量入库 {len(rows)} 条",
+    )
     return {"approved": len(rows), "ids": [r.id for r in rows]}
 
 
 @app.patch("/drugs/{drug_id}")
-def update_drug(drug_id: int, payload: dict, db: Session = Depends(get_db)):
+def update_drug(drug_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                current_user=Depends(require_user)):
     row = db.query(Drug).filter(Drug.id == drug_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="药品不存在")
     was_approved = row.status == "APPROVED"
+    before = _drug_to_dict(row)
     allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"} - LOCKED_EDIT_FIELDS
     for key, value in (payload or {}).items():
         if key in allowed:
@@ -1102,6 +1621,12 @@ def update_drug(drug_id: int, payload: dict, db: Session = Depends(get_db)):
         row.updated_at = datetime.now()
     db.commit()
     db.refresh(row)
+    write_audit(
+        "drug_update", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(row.id), drug_name=row.generic_name,
+        row_count=1, before=before, after=_drug_to_dict(row),
+        message=f"修改药品 {row.generic_name}",
+    )
     return _drug_to_dict(row)
 
 def _drug_to_dict(d: Drug) -> dict: 

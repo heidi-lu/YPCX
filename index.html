@@ -46,6 +46,10 @@
             color: #5a6d7c; border: none; background: transparent;
         }
         .nav-btn.active { background: #ffffff; color: #2563eb; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .user-area { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 13px; flex-wrap: wrap; }
+        .user-area .user-name { color: #475569; }
+        .user-area .user-link { color: #2563eb; text-decoration: none; background: none; border: none; cursor: pointer; font-size: 13px; padding: 0; }
+        .user-area .logout { color: #b45309; }
 
         .stats-bar { display: flex; align-items: center; padding: 16px 28px; margin-bottom: 20px; border-radius: 16px; }
         .stat-item { display: flex; align-items: baseline; gap: 8px; }
@@ -108,6 +112,25 @@
         .long-text-cell { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; white-space: normal; line-height: 1.5; font-size: 12px; color: #475569; word-break: break-all; }
         .full-text-link { display: inline-block; margin-top: 4px; color: #2563eb; font-size: 12px; cursor: pointer; text-decoration: underline; }
         .link-btn { color: #2563eb; text-decoration: none; font-weight: 500; }
+        /* 数据来源说明：上市时间缺失时的小字提示 */
+        .data-note { display: inline-block; color: #b45309; font-size: 12px; line-height: 1.4; }
+
+        /* 本次查询药名：明确告诉用户这一批到底查了哪几个药 */
+        .query-batch {
+            margin-bottom: 10px; padding: 8px 14px; border-radius: 10px;
+            font-size: 13px; color: #1e3a8a; background: #eff6ff; border: 1px solid #bfdbfe;
+        }
+        .query-batch .name-notice { color: #b45309; }
+
+        /* 仿制药超上限提示条：放在表格上方，跟表格同宽，像一行 */
+        .generics-notice { margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .generics-notice-item {
+            display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+            padding: 10px 14px; border-radius: 10px; font-size: 13px; color: #92400e;
+            background: #fffbeb; border: 1px solid #fde68a;
+        }
+        .generics-notice-item b { color: #b45309; }
+        .generics-notice-icon { font-size: 14px; }
         
         .empty-hint { display: flex; flex-direction: column; align-items: center; padding: 80px 20px; color: #94a3b8; }
         .empty-hint .icon { font-size: 40px; margin-bottom: 12px; }
@@ -173,6 +196,12 @@
                     <button class="nav-btn active">药品基础库</button>
                     <button class="nav-btn" onclick="window.location.href='market.html'">市场信息</button>
                 </div>
+                <div class="user-area" v-if="currentUser">
+                    <span class="user-name">{{ currentUser.username }}（{{ currentUser.role === 'admin' ? '管理员' : '普通员工' }}）</span>
+                    <a class="user-link" v-if="isAdmin" href="/admin.html">管理后台</a>
+                    <a class="user-link" href="/change-password.html">修改密码</a>
+                    <button class="user-link logout" @click="logout">退出</button>
+                </div>
             </div>
         </header>
 
@@ -188,7 +217,7 @@
 
         <div class="card">
             <div class="input-row">
-                <el-autocomplete v-model="inputValue" :fetch-suggestions="querySearch" placeholder="输入药品名，回车添加" clearable @select="handleSuggestSelect" @keydown.enter="handleAddFromInput" size="large" style="border-radius: 10px;">
+                <el-autocomplete v-model="inputValue" :fetch-suggestions="querySearch" placeholder="输入药品通用名，回车添加" clearable @select="handleSuggestSelect" @keydown.enter="handleAddFromInput" size="large" style="border-radius: 10px;">
                     <template #prefix><el-icon><Search /></el-icon></template>
                 </el-autocomplete>
                 <el-button type="primary" size="large" @click="handleAddFromInput" style="border-radius: 10px; background: linear-gradient(135deg, #2563eb, #0ea5e9); border:none;">添加</el-button>
@@ -233,6 +262,14 @@
                     </el-select>
                 </span>
             </div>
+            <div class="query-batch" v-if="queriedNames.length">本次查询：{{ queriedNames.join(' / ') }}<span class="name-notice" v-if="nameNotice.length">（{{ nameNotice.join('；') }}）</span></div>
+            <div class="generics-notice" v-if="genericsNotices.length > 0">
+                <div v-for="n in genericsNotices" :key="n.drug" class="generics-notice-item">
+                    <span class="generics-notice-icon">📌</span>
+                    <span>{{ n.drug }} 仿制药共计 <b>{{ n.total }}</b> 家，当前只返回 {{ n.added }} 家；是否需要全部返回？</span>
+                    <el-button size="small" type="primary" plain disabled style="border-radius: 8px;">全部返回（待定）</el-button>
+                </div>
+            </div>
             <div v-show="tableData.length > 0" id="tabulator-table"></div>
             <div v-if="tableData.length === 0" class="empty-hint"><div class="icon">🔍</div><h3>还没有数据</h3><p>在上方输入药品名称点击查询</p></div>
         </div>
@@ -254,6 +291,7 @@
                 <el-form-item label="适应症分型"><el-input v-model="editForm.indication_subtype" placeholder="细分，如 非小细胞肺癌 / 术前"></el-input></el-form-item>
                 <el-form-item label="适应症全称"><el-input type="textarea" v-model="editForm.indication_full" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="药品上市时间"><el-input v-model="editForm.china_approval_date" disabled></el-input></el-form-item>
+                <el-form-item label="批准药品上市年份"><el-input v-model="editForm.approval_year" disabled></el-input></el-form-item>
                 <el-form-item label="适应症获批时间"><el-input v-model="editForm.indication_approval_date" placeholder="YYYY-MM"></el-input></el-form-item>
                 <el-form-item label="药品进医保时间"><el-input v-model="editForm.drug_insurance_date" disabled></el-input></el-form-item>
                 <el-form-item label="适应症进医保时间"><el-input v-model="editForm.insurance_status_text" disabled></el-input></el-form-item>
@@ -261,6 +299,7 @@
                 <el-form-item label="指南提及"><el-input type="textarea" v-model="editForm.guideline_recommendation" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="医保局PDF"><el-input v-model="editForm.nhsa_pdf_url" disabled></el-input></el-form-item>
                 <el-form-item label="PPT摘要"><el-input v-model="editForm.nhsa_ppt_url" disabled></el-input></el-form-item>
+                <el-form-item label="说明书链接"><el-input v-model="editForm.manual_url" disabled></el-input></el-form-item>
                 <el-form-item label="医保类别"><el-input v-model="editForm.insurance_category" disabled></el-input></el-form-item>
                 <el-form-item label="医保限制"><el-input type="textarea" v-model="editForm.insurance_restriction" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="剂型"><el-input v-model="editForm.dosage_form" disabled></el-input></el-form-item>
@@ -268,7 +307,6 @@
                 <el-form-item label="用法用量"><el-input type="textarea" v-model="editForm.dosage" :rows="3"></el-input></el-form-item>
                 <div style="text-align: right; margin-top: 30px;">
                     <el-button @click="drawerVisible = false" style="border-radius: 8px;">取消</el-button>
-                    <el-button @click="saveDraft" style="border-radius: 8px;">保存待审核</el-button>
                     <el-button type="primary" @click="saveEdit" style="background: #2563eb; border-color: #2563eb; border-radius: 8px;">保存并入库</el-button>
                 </div>
             </el-form>
@@ -283,19 +321,75 @@
     <script src="https://unpkg.com/tabulator-tables@6.2.1/dist/js/tabulator.min.js"></script>
 
     <script>
-        const API_BASE = "http://127.0.0.1:8000";
+        const API_BASE = "";
         const { createApp, ref, onMounted } = Vue;
         const { ElMessage, ElMessageBox } = ElementPlus;
+        let csrfToken = "";
+        const _rawFetch = window.fetch.bind(window);
+        window.fetch = async (input, init = {}) => {
+            const opts = { ...init };
+            const method = String(opts.method || "GET").toUpperCase();
+            if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+                opts.headers = new Headers(opts.headers || {});
+                if (csrfToken) opts.headers.set("X-CSRF-Token", csrfToken);
+            }
+            opts.credentials = "same-origin";
+            const res = await _rawFetch(input, opts);
+            if (res.status === 401) {
+                window.location.href = "/login";
+                throw new Error("登录已失效，请重新登录");
+            }
+            return res;
+        };
 
         function escapeHtml(unsafe) {
             if (unsafe === null || unsafe === undefined) return "";
             return String(unsafe).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
         }
 
+        // 药品上市时间：有日期显示日期（网搜来的日期带一行来源小字）；没日期时显示数据来源说明
+        function approvalDateNoteFormatter(cell) {
+            const date = String(cell.getValue() || "").trim();
+            const row = cell.getRow().getData() || {};
+            let note = String(row.data_note || "").trim();
+            // 「参考原研/参考其他仿制药」说的是适应症来源，不该挂在上市时间下面
+            if (note.startsWith("参考")) note = "";
+            const source = "";
+            if (date) {
+                let html = escapeHtml(date);
+                if (note) html += `<br><span class="data-note">${escapeHtml(note)}</span>`;
+                return html;
+            }
+            if (note) return `<span class="data-note" title="${escapeHtml(note)}">${escapeHtml(note)}</span>`;
+            return "";
+        }
+
+        function approvalYearFormatter(cell) {
+            const raw = String(cell.getValue() || "").trim();
+            if (!raw) return "";
+            const m = raw.match(/(19|20)\d{2}/);
+            if (!m) return escapeHtml(raw);
+            const year = parseInt(m[0], 10);
+            return year < 2010 ? `不晚于${year}年` : `${year}年`;
+        }
+
+        // 适应症全称：「参考原研 / 参考其他仿制药」标注跟在正文后面
+        function indicationFullFormatter(cell) {
+            const val = String(cell.getValue() || "");
+            const row = cell.getRow().getData() || {};
+            const note = String(row.data_note || "").trim();
+            const tag = note.startsWith("参考") ? `<span class="data-note">（${escapeHtml(note)}）</span>` : "";
+            if (!val) return tag;
+            return `<div><div class="long-text-cell" title="${escapeHtml(val)}">${escapeHtml(val)}</div>`
+                + `<span class="full-text-link" data-text="${escapeHtml(val)}" onclick="showLongText(this.dataset.text)">查看全文</span>${tag}</div>`;
+        }
+
         function linkFormatter(cell) {
             const val = cell.getValue();
             if (!val) return "";
-            const raw = String(val).trim();
+            let raw = String(val).trim();
+            // 后端自己存的说明书（/manual/xxx）拼上 API 地址
+            if (raw.startsWith("/")) raw = API_BASE + raw;
             if (!/^https?:\/\//i.test(raw)) return escapeHtml(raw);
             return `<a href="${escapeHtml(raw)}" target="_blank" rel="noopener noreferrer" class="link-btn">查看</a>`;
         }
@@ -315,7 +409,7 @@
         };
 
         function insuranceStatusFormatter(cell) {
-            const val = cell.getValue() || cell.getRow().getData().indication_insurance_date || "未纳入";
+            const val = cell.getValue() || "未纳入";
             return `<div style="white-space:pre-line;line-height:1.5">${escapeHtml(val)}</div>`;
         }
 
@@ -359,6 +453,7 @@
                 const tableData = ref([]);
                 const libraryRows = ref([]);
                 const progressItems = ref([]);
+                const genericsNotices = ref([]);
                 const stats = ref({ totalDrugs: 0, currentQuery: 0, done: 0, failed: 0 });
                 const globalSearch = ref("");
                 const onlyPending = ref(false);
@@ -373,6 +468,39 @@
                 let table = null;
                 let expectedCount = 0;
                 let doneCount = 0;
+                // 当前查询批次（行带 _batch，导出只导这一批）
+                let currentBatchId = "";
+                const queriedNames = ref([]);
+                const nameNotice = ref([]);
+                const currentUser = ref(null);
+                const isAdmin = ref(false);
+
+                const initAuth = async () => {
+                    const res = await fetch("/auth/me", { credentials: "same-origin" });
+                    const data = await res.json();
+                    if (!data.authenticated) {
+                        window.location.href = "/login";
+                        return false;
+                    }
+                    csrfToken = data.csrf_token || "";
+                    currentUser.value = data.user;
+                    isAdmin.value = data.user && data.user.role === "admin";
+                    if (data.user && data.user.must_change_password) {
+                        window.location.href = "/change-password";
+                        return false;
+                    }
+                    return true;
+                };
+
+                const logout = async () => {
+                    try {
+                        await fetch("/auth/logout", { method: "POST" });
+                    } catch (e) {
+                        console.error(e);
+                    } finally {
+                        window.location.href = "/login";
+                    }
+                };
 
                 const columnDefs = [
                     
@@ -384,8 +512,9 @@
                     { title: "适应症简称", field: "indication_short", width: 130 },
                     { title: "适应症分型", field: "indication_subtype", width: 170 },
                     { title: "获批国家", field: "approval_country", width: 90 },
-                    { title: "药品上市时间", field: "china_approval_date", width: 120 },
-                    { title: "适应症全称", field: "indication_full", width: 250, formatter: longTextFormatter },
+                    { title: "药品上市时间", field: "china_approval_date", width: 180, formatter: approvalDateNoteFormatter },
+                    { title: "批准药品上市年份", field: "approval_year", width: 140, formatter: approvalYearFormatter },
+                    { title: "适应症全称", field: "indication_full", width: 250, formatter: indicationFullFormatter },
                     { title: "适应症获批时间", field: "indication_approval_date", width: 150, formatter: approvalDateFormatter },
                     { title: "药品进医保时间", field: "drug_insurance_date", width: 130 },
                     { title: "适应症进医保时间", field: "insurance_status_text", width: 210, formatter: insuranceStatusFormatter },
@@ -393,6 +522,7 @@
                     { title: "指南名称", field: "guideline_name", width: 180, formatter: longTextFormatter },
                     { title: "医保局PDF", field: "nhsa_pdf_url", width: 100, formatter: linkFormatter },
                     { title: "PPT摘要", field: "nhsa_ppt_url", width: 100, formatter: linkFormatter },
+                    { title: "说明书", field: "manual_url", width: 90, formatter: linkFormatter },
                     { title: "医保类别", field: "insurance_category", width: 100 },
                     { title: "价格", field: "price_market", width: 220, formatter: priceFormatter },
                     { title: "医保限制", field: "insurance_restriction", width: 250, formatter: longTextFormatter },
@@ -505,15 +635,30 @@
                     } catch (e) { console.error(e); }
                 };
 
+                // 导出文件名：第一个药品名 + 等药品信息 + 查询日期（YYYYMMDD）
+                const exportFileName = (ext) => {
+                    const now = new Date();
+                    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+                    const first = String((tableData.value[0] || {}).generic_name || "").trim()
+                        || String((drugNames.value || [])[0] || "").trim();
+                    const base = first ? `${first}等药品信息${stamp}` : `药品数据_${stamp}`;
+                    return `${base.replace(/[\\/:*?"<>|]/g, "")}.${ext}`;
+                };
+
                 const exportData = () => {
                     if (!table) return;
                     try {
+                        // 只导本次查询批次的行（防止把上一批的药带出去）
+                        const batchId = currentBatchId;
+                        table.setFilter((row) => !batchId || String(row._batch || "") === String(batchId));
                         if (typeof XLSX === "undefined") {
-                            table.download("csv", `药品数据_${Date.now()}.csv`, { rowRange: "active" });
+                            table.download("csv", exportFileName("csv"), { rowRange: "active" });
                             ElMessage.warning("Excel 组件未加载，已改为导出 CSV");
-                            return;
+                        } else {
+                            table.download("xlsx", exportFileName("xlsx"), { sheetName: "药品数据", rowRange: "active" });
                         }
-                        table.download("xlsx", `药品数据_${Date.now()}.xlsx`, { sheetName: "药品数据", rowRange: "active" });
+                        table.clearFilter();
+                        applyFilters();
                     } catch (e) {
                         console.error(e);
                         ElMessage.error(`导出失败: ${e.message}`);
@@ -524,40 +669,17 @@
 
                 const handleSearch = async () => {
                     if (!drugNames.value.length) { ElMessage.warning("请添加药品"); return; }
-                    // 已在库的药：先刷新库数据并提示最近入库时间，确认后再查
+                    // 刷新库数据用于输入联想；已在库的药由后端直接返回在库行并增量检查
                     await fetchHistory();
-                    const approved = libraryRows.value;
-                    const inLib = [];
-                    drugNames.value.forEach((name) => {
-                        const key = normalizeGroupName(name);
-                        const rows = approved.filter((d) => normalizeGroupName(d.generic_name) === key);
-                        if (rows.length) {
-                            const latest = rows.map((r) => r.updated_at).filter(Boolean).sort().slice(-1)[0] || "";
-                            inLib.push({ name, latest });
-                        }
-                    });
-                    if (inLib.length) {
-                        const names = inLib.map((x) => x.name).join("、");
-                        const times = [...new Set(inLib.map((x) => fmtTime(x.latest)))].join("、");
-                        try {
-                            await ElMessageBox.confirm(
-                                `<div style="line-height:1.7">已在库：<b>${escapeHtml(names)}</b><br>`
-                                + `该药品最近一次入库时间为 <b>${escapeHtml(times)}</b>。<br>`
-                                + `是否需要更新最新获批适应症/仿制药？</div>`,
-                                "药品已在库",
-                                { dangerouslyUseHTMLString: true, confirmButtonText: "继续更新", cancelButtonText: "取消", type: "info" }
-                            );
-                        } catch {
-                            const keys = new Set(inLib.map((x) => normalizeGroupName(x.name)));
-                            const remaining = drugNames.value.filter((n) => !keys.has(normalizeGroupName(n)));
-                            if (!remaining.length) return;
-                            drugNames.value = remaining;
-                        }
-                    }
                     loading.value = true; progressItems.value = [];
-                    // 只展示本次搜索结果：已收录数据不铺在表格里
+                    genericsNotices.value = [];
+                    // 本次查询结果：在库行由后端 cached 事件返回，新行由 done 事件返回
                     tableData.value = [];
                     if (table) table.setData(tableData.value);
+                    // 本次查询批次：行打 _batch，导出只导这一批，避免把上一批的药带出去
+                    currentBatchId = String(Date.now());
+                    queriedNames.value = [...drugNames.value];
+                    nameNotice.value = [];
                     drugNames.value.forEach((d) => progressItems.value.push({ drug: d, percent: 0, stage: "准备中", status: "running" }));
                     expectedCount = drugNames.value.length; doneCount = 0;
                     stats.value = { ...stats.value, currentQuery: expectedCount, done: 0, failed: 0 };
@@ -570,11 +692,15 @@
                         if (idx >= 0) progressItems.value[idx] = { ...progressItems.value[idx], ...patch };
                     };
 
+                    const withBatch = (rows) => (Array.isArray(rows) ? rows : [])
+                        .map((row) => ({ ...row, _batch: currentBatchId }));
+
                     eventSource.addEventListener("cached", (e) => {
                         const res = JSON.parse(e.data);
                         upsertProgress(res.drug, { status: "cached", stage: "已加载缓存" });
-                        tableData.value = tableData.value.filter((d) => !res.data.some((x) => rowKey(x) === rowKey(d)));
-                        tableData.value = [...tableData.value, ...res.data];
+                        const batches = withBatch(res.data);
+                        tableData.value = tableData.value.filter((d) => !batches.some((x) => rowKey(x) === rowKey(d)));
+                        tableData.value = [...tableData.value, ...batches];
                         sortTableData();
                         table.setSort([]);
                         table.setData(tableData.value).then(() => table.redraw());
@@ -597,15 +723,30 @@
                         const res = JSON.parse(e.data);
                         doneCount++; stats.value.done = doneCount;
                         const rows = Array.isArray(res.data) ? res.data : [];
+                        // 仿制药被 5 家上限截断时，在结果上方提示「共 XX 家」
+                        if (res.generics_truncated && Number(res.generics_total) > 0) {
+                            genericsNotices.value = [
+                                ...genericsNotices.value.filter((n) => n.drug !== res.drug),
+                                { drug: res.drug, total: Number(res.generics_total), added: Number(res.generics_added) || rows.length },
+                            ];
+                        }
                         if (rows.length === 0) {
                             upsertProgress(res.drug, { status: "empty", percent: 100, stage: "未查到数据" });
                             ElMessage.warning(`${res.drug}：未查到数据`);
                         } else {
                             upsertProgress(res.drug, { status: "success", percent: 100 });
                         }
+                        // 原名查不到、改用编码归一后的名字查询时，明示出来（不偷偷改名）
+                        if (res.query_name_used) {
+                            const note = `${res.drug} → ${res.query_name_used}（原名查不到，按异体字归一后查询）`;
+                            nameNotice.value = [
+                                ...nameNotice.value.filter((n) => !n.startsWith(String(res.drug) + " →")),
+                                note,
+                            ];
+                        }
                         
                         tableData.value = tableData.value.filter((d) => !rows.some((x) => rowKey(x) === rowKey(d)));
-                        tableData.value = [...tableData.value, ...rows];
+                        tableData.value = [...tableData.value, ...withBatch(rows)];
                         sortTableData();
                         table.setSort([]);
                         
@@ -625,7 +766,13 @@
                             }, 100);
                         });
 
-                        if (doneCount >= expectedCount) { loading.value = false; fetchHistory(); eventSource.close(); }
+                        if (doneCount >= expectedCount) {
+                            loading.value = false;
+                            fetchHistory();
+                            eventSource.close();
+                            // 查完清空药品标签，避免下次查询把上次的药一起重查
+                            drugNames.value = [];
+                        }
                     });
 
                     eventSource.onerror = () => {
@@ -690,56 +837,39 @@
                     }
                 };
 
-                const saveDraft = async () => {
-                    try {
-                        const id = editForm.value.id;
-                        const res = await fetch(id ? `${API_BASE}/drugs/${id}/draft` : `${API_BASE}/drugs/draft`, {
-                            method: id ? "PATCH" : "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(editForm.value)
-                        });
-                        if (!res.ok) throw new Error(await res.text());
-                        const updated = await res.json();
-                        const oldKey = rowKey(editForm.value);
-                        tableData.value = tableData.value.map((d) => rowKey(d) === oldKey ? updated : d);
-                        sortTableData();
-                        table.setData(tableData.value).then(() => {
-                            applyFilters();
-                            table.redraw();
-                        });
-                        drawerVisible.value = false;
-                        ElMessage.success("已保存为待审核，可稍后继续补全");
-                    } catch (e) {
-                        ElMessage.error(`保存待审核失败: ${e.message}`);
-                    }
-                };
-
-                const approveIds = async (ids) => {
-                    if (!ids.length) return 0;
-                    const res = await fetch(`${API_BASE}/drugs/approve-all`, {
+                const approveRows = async (rows) => {
+                    if (!rows.length) return 0;
+                    const res = await fetch(`${API_BASE}/drugs/approve-rows`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ ids })
+                        body: JSON.stringify({ rows })
                     });
                     if (!res.ok) throw new Error(await res.text());
                     const data = await res.json();
-                    const approved = new Set(data.ids || ids);
-                    tableData.value = tableData.value.map((d) => approved.has(d.id) ? { ...d, status: "APPROVED" } : d);
+                    const updated = data.data || [];
+                    const byKey = new Map(updated.map((r) => [rowKey(r), r]));
+                    tableData.value = tableData.value.map((d) => {
+                        const hit = byKey.get(rowKey(d));
+                        return hit ? hit : d;
+                    });
                     sortTableData();
                     if (table) table.setData(tableData.value).then(() => { applyFilters(); table.redraw(); });
-                    ElMessage.success(`已入库 ${approved.size} 条`);
-                    return approved.size;
+                    if (data.errors && data.errors.length) {
+                        ElMessage.warning(`已入库 ${updated.length} 条，失败 ${data.errors.length} 条`);
+                    } else {
+                        ElMessage.success(`已入库 ${updated.length} 条`);
+                    }
+                    return updated.length;
                 };
 
                 // 单个药品查询完成后，直接把它名下的待审核数据入库
                 const approveDrug = async (name) => {
                     const target = normalizeGroupName(name);
-                    const ids = tableData.value
-                        .filter((d) => d.status === "DRAFT" && d.id && normalizeGroupName(d.generic_name) === target)
-                        .map((d) => d.id);
-                    if (!ids.length) { ElMessage.info(`「${name}」当前没有待审核数据`); return; }
+                    const rows = tableData.value
+                        .filter((d) => d.status === "DRAFT" && normalizeGroupName(d.generic_name) === target);
+                    if (!rows.length) { ElMessage.info(`「${name}」当前没有待审核数据`); return; }
                     try {
-                        await approveIds(ids);
+                        await approveRows(rows);
                     } catch (e) {
                         ElMessage.error(`入库失败: ${e.message}`);
                     }
@@ -747,22 +877,35 @@
 
                 const approveAll = async () => {
                     const source = table ? table.getData("active") : tableData.value;
-                    const ids = source.filter((r) => r.status === "DRAFT" && r.id).map((r) => r.id);
-                    if (!ids.length) { ElMessage.info("当前表格没有可入库的待审核数据"); return; }
+                    const rows = source.filter((r) => r.status === "DRAFT");
+                    if (!rows.length) { ElMessage.info("当前表格没有可入库的待审核数据"); return; }
                     try {
-                        await ElMessageBox.confirm(`将当前 ${ids.length} 条待审核数据全部入库？`, "一键入库", {
+                        await ElMessageBox.confirm(`将当前 ${rows.length} 条待审核数据全部入库？`, "一键入库", {
                             type: "warning", confirmButtonText: "全部入库", cancelButtonText: "取消"
                         });
                     } catch { return; }
                     try {
-                        await approveIds(ids);
+                        await approveRows(rows);
                     } catch (e) {
                         ElMessage.error(`一键入库失败: ${e.message}`);
                     }
                 };
 
                 const cancelQuery = () => { if (eventSource) eventSource.close(); loading.value = false; };
-                const addDrug = (name) => { const c = String(name).trim(); if (c && !drugNames.value.includes(c)) drugNames.value.push(c); };
+                // 药名允许的字符：汉字/字母/数字/括号/间隔号/连字符/斜杠/百分号/希腊字母
+                // 其余（逗号句号引号空白等）一律当特殊符号，直接提示，不偷偷改
+                const DRUG_NAME_OK = /^[\u4e00-\u9fa5A-Za-z0-9（）()·\-\/%\u03b1-\u03c9]+$/;
+                const addDrug = (name) => {
+                    const raw = String(name || "").trim();
+                    if (!raw) return false;
+                    if (!DRUG_NAME_OK.test(raw) || /^[-·]|[-·]$/.test(raw)) {
+                        ElMessage.warning(`「${raw}」含特殊符号，请确认药品名称后重新输入`);
+                        return false;
+                    }
+                    if (drugNames.value.includes(raw)) return false;
+                    drugNames.value.push(raw);
+                    return true;
+                };
                 const removeDrug = (name) => (drugNames.value = drugNames.value.filter((n) => n !== name));
                 const handleSuggestSelect = (i) => { addDrug(i.value); inputValue.value = ""; };
                 const handleAddFromInput = () => {
@@ -772,7 +915,8 @@
                     raw.split(/[\s,，、;；]+/).forEach(addDrug);
                     inputValue.value = "";
                     const added = drugNames.value.length - before;
-                    if (added > 1) ElMessage.success(`已添加 ${added} 个药品`);
+                    if (added === 0) ElMessage.warning("没有添加任何药品，请检查输入");
+                    else if (added > 1) ElMessage.success(`已添加 ${added} 个药品`);
                 };
                 const querySearch = (q, cb) => {
                     const lower = (q || "").toLowerCase();
@@ -804,7 +948,8 @@
                     applyFilters();
                 };
 
-                onMounted(() => {
+                onMounted(async () => {
+                    if (!(await initAuth())) return;
                     table = new Tabulator("#tabulator-table", {
                         height: "65vh", 
                         layout: "fitColumns", 
@@ -819,9 +964,11 @@
 
                 return {
                     inputValue, drugNames, loading, tableData, progressItems, stats,
+                    genericsNotices, queriedNames, nameNotice,
                     globalSearch, onlyPending, onlyApproved, onlyRejected,
+                    currentUser, isAdmin, logout,
                     handleSuggestSelect, handleAddFromInput, removeDrug, handleSearch, cancelQuery, exportData, statusLabel, progressStatusOf, approveAll, approveDrug,
-                    drawerVisible, editForm, saveEdit, saveDraft,
+                    drawerVisible, editForm, saveEdit,
                     querySearch, applyFilters, onGlobalSearch, indicationSortMode, resortTable  
                 };
             },

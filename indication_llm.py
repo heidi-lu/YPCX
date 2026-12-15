@@ -28,6 +28,7 @@ PROMPT_HEAD = """你是药品适应症归一化器。不要使用任何病名别
 
 规则：
 1. 先找“最上层标准大类” short：如 肺癌、膀胱癌、乳腺癌、肝癌、胃癌、食管癌、重症肌无力、淋巴瘤、软组织肉瘤、头颈部癌。
+1.1 中文病名里最后一个病名才是大类，前面都是定语：慢性淋巴细胞白血病 → 白血病；小细胞肺癌 → 肺癌；套细胞淋巴瘤 → 淋巴瘤；非鳞状非小细胞肺癌 → 肺癌。
 2. 再找“原文中的具体疾病/亚型全称” subtype：如 非小细胞肺癌、肌层浸润性膀胱癌、全身型重症肌无力、三阴性乳腺癌。
 3. 如果原文只有大类本身，或没有更细的亚型：short = subtype = 疾病全称（如 系统性红斑狼疮、类风湿关节炎、干燥综合征）。
 4. 活动性、分期、转移、复发、一线/二线、术前/术后、中重度都不算 subtype，不能放进 subtype。
@@ -35,6 +36,7 @@ PROMPT_HEAD = """你是药品适应症归一化器。不要使用任何病名别
 4.2 例外二：实体瘤带 MSI-H/dMMR、错配修复缺陷等分子标志时，必须把分子分型保留为 subtype，不能只写“实体瘤”，如 实体瘤 / 错配修复缺陷型或微卫星高度不稳定型实体瘤。
 5. 示例：非小细胞肺癌 → short=肺癌，subtype=非小细胞肺癌；肌层浸润性膀胱癌 → short=膀胱癌，subtype=肌层浸润性膀胱癌；全身型重症肌无力 → short=重症肌无力，subtype=全身型重症肌无力；结外NK/T细胞淋巴瘤 → short=淋巴瘤，subtype=结外NK/T细胞淋巴瘤；原发性免疫球蛋白A肾病 → short=IgA肾病，subtype=原发性免疫球蛋白A肾病；腺泡状软组织肉瘤 → short=软组织肉瘤，subtype=腺泡状软组织肉瘤；嗜酸性肉芽肿性多血管炎 → short=血管炎，subtype=嗜酸性肉芽肿性多血管炎；慢性鼻窦炎伴鼻息肉 → short=鼻窦炎，subtype=慢性鼻窦炎伴鼻息肉；哮喘 → short=哮喘，subtype=重度嗜酸粒细胞性哮喘；错配修复缺陷型或微卫星高度不稳定型实体瘤 → short=实体瘤，subtype=错配修复缺陷型或微卫星高度不稳定型实体瘤；默克尔细胞癌 → short=皮肤癌，subtype=默克尔细胞癌；系统性红斑狼疮 → short=subtype=系统性红斑狼疮。
 6. 如果原文里出现了比大类更具体的病名，subtype 必须用那个具体病名，不能把 subtype 填成大类。例如原文是“结外NK/T细胞淋巴瘤”，不能输出“淋巴瘤 / 淋巴瘤”，必须输出“淋巴瘤 / 结外NK/T细胞淋巴瘤”。
+6.1 血液肿瘤也按同样规则：慢性淋巴细胞白血病 → 白血病 / 慢性淋巴细胞白血病；小淋巴细胞淋巴瘤 → 淋巴瘤 / 小淋巴细胞淋巴瘤；华氏巨球蛋白血症 → 巨球蛋白血症 / 华氏巨球蛋白血症；多发性骨髓瘤 → 骨髓瘤 / 多发性骨髓瘤。
 7. 每个字段必须有原文依据；不要编造。找不到就留空字符串。
 8. 只输出 JSON：{{"items":[{{"id":97,"disease":"","has_subtypes":false,"subtype_full":"","short":"","subtype":"","evidence":""}}]}}
 
@@ -53,8 +55,17 @@ class Normalized:
     evidence: str
 
 
+_PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
+
+
 def _norm(text: str) -> str:
     return re.sub(r"\s+", "", str(text or ""))
+
+
+def _bare(text: str) -> str:
+    """去掉括号内容再比：原文「慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）」，
+    大模型给的是「慢性淋巴细胞白血病/小淋巴细胞淋巴瘤」，不去括号就永远比不中。"""
+    return _PAREN_RE.sub("", _norm(text))
 
 
 def _strip_qualifiers(text: str) -> str:
@@ -73,7 +84,7 @@ def _valid(text: str, full: str) -> bool:
         return False
     if value in {"疾病", "病情", "病变"} or value.endswith("高疾病") or value.startswith(("降低存在", "存在疾病")):
         return False
-    return value in _norm(full)
+    return value in _norm(full) or value in _bare(full)
 
 
 def _valid_short(short: str, full: str, subtype: str) -> bool:
@@ -124,6 +135,9 @@ def normalize(rows: list[dict], model: str = "qwen3.8-flash", thinking: bool = T
         short = str(item.get("short") or "").strip()
         subtype = str(item.get("subtype") or "").strip()
         has_subtypes = bool(item.get("has_subtypes"))
+        # 模型偶尔把 short/subtype 写反（简称给了整句、分型给了大类）：纠正回来
+        if subtype and short and len(short) > len(subtype) and _norm(subtype) in _norm(full):
+            short, subtype = subtype, short
         if not _valid_short(short, full, subtype):
             continue
         # 以模型给出的 short/subtype 为准；has_subtypes 只作参考，
@@ -166,11 +180,13 @@ def subset_valid(subtype: str, short: str, full: str) -> bool:
         return False
     if value == _norm(short):
         return False
-    return value in _norm(full) or value in _strip_qualifiers(full)
+    stripped = _strip_qualifiers(full)
+    return (value in _norm(full) or value in _bare(full)
+            or value in stripped or value in _bare(stripped))
 
 
 def normalize_products(products: list[dict], model: str | None = None, thinking: bool | None = None,
-                       batch_size: int = 5) -> dict:
+                       batch_size: int = 5, only_missing: bool = False) -> dict:
     """把 agent 的 products 结构交给 LLM 归一；只改 indications，不碰其他字段。
 
     products: [{generic_name, indications:[{indication_full, indication_short,...}]}]
@@ -184,6 +200,8 @@ def normalize_products(products: list[dict], model: str | None = None, thinking:
     mapping: dict[int, tuple[int, int]] = {}
     for pi, product in enumerate(products):
         for ii, ind in enumerate(product.get("indications") or []):
+            if only_missing and ind.get("_llm_normalized"):
+                continue
             full = str(ind.get("indication_full") or ind.get("indication_short") or "").strip()
             if not full:
                 continue

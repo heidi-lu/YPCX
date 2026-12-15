@@ -12,12 +12,22 @@ def _strip_declaration_conditions(block: str) -> str:
     return _DECLARATION_COND_RE.sub("", block)
 
 
+# NFKC 不覆盖这批康熙部首/兼容部首，只能显式映射（说明书 PDF 里高频出现）
+_RADICAL_OVERRIDE = {
+    "\u2edb": "风", "\u2ec4": "西", "\u2e85": "见", "\u2ed3": "长",
+    "\u2ed4": "门", "\u2ee2": "马", "\u2ec9": "贝", "\u2ed8": "青",
+    "\u2edc": "飞", "\u2edd": "食", "\u2ed1": "鬲", "\u2e8c": "小",
+}
+
+
 def _normalize_compat(text: str) -> str:
     """老 PDF 常把“用/入/门”写成康熙部首或兼容汉字，先归一化再匹配。"""
     out = []
     for ch in str(text or ""):
         code = ord(ch)
-        if 0x2E80 <= code <= 0x2FDF or 0xF900 <= code <= 0xFAFF:
+        if ch in _RADICAL_OVERRIDE:
+            out.append(_RADICAL_OVERRIDE[ch])
+        elif 0x2E80 <= code <= 0x2FDF or 0xF900 <= code <= 0xFAFF:
             out.append(unicodedata.normalize("NFKC", ch))
         else:
             out.append(ch)
@@ -75,6 +85,14 @@ def _split_by_number_style(block: str, pattern) -> list[str] | None:
 
 _HEADING_RE = re.compile(r"【[^】\d]{2,20}】|\[[^\]\d]{2,20}\]")
 _HEADING_OK_RE = re.compile(r"(癌|瘤|病|综合征|肌无力|联合治疗|单药治疗|适应症|功能主治|治疗方案)")
+# 说明书里的「章节名」不是适应症标题：正文里常有「（见【临床试验】章节…）」，
+# 当成标题会拆出一行【临床试验】
+_NON_INDICATION_HEADINGS = {
+    "临床试验", "注意事项", "药理毒理", "药理作用", "药代动力学", "用法用量", "不良反应",
+    "禁忌", "警告", "包装", "贮藏", "有效期", "执行标准", "批准文号", "生产企业", "成份",
+    "成分", "性状", "规格", "特殊人群", "药物过量", "药物相互作用", "孕妇及哺乳期妇女用药",
+    "儿童用药", "老年用药", "贮藏条件", "说明书", "附件", "参考文献",
+}
 
 
 def _heading_matches(block: str):
@@ -82,6 +100,8 @@ def _heading_matches(block: str):
     for m in _HEADING_RE.finditer(block):
         text = m.group(0)
         inner = text.strip("【】[]")
+        if inner in _NON_INDICATION_HEADINGS:
+            continue
         # 【…】是强标题；[…]只认含中文的病名，避免把 [CPS]/[MSI-H] 当标题
         if text.startswith("【") or re.search(r"[\u4e00-\u9fa5]", inner):
             out.append(m)
@@ -129,6 +149,119 @@ def _split_by_labels(block: str) -> list[str] | None:
     return parts if len(parts) >= 2 else None
 
 
+def _split_by_disease_label(part: str) -> list[str]:
+    """在「疾病名：」处再切一刀。
+
+    说明书常见结构是「非霍奇金淋巴瘤：1、…2、…。慢性淋巴细胞白血病：…」，编号只覆盖
+    第一个大类，后面的大类没有编号；有的版本连编号都没有，只能靠「疾病名：」定位。
+    """
+    cuts = []
+    # 只认「纯中文病名（可带一个英文缩写括注）+ 冒号」，避免把 "(CLL)患者类风湿关节炎（RA）："
+    # 这类整段抓成标签。老 PDF 的「风」常写成康熙部首 ⻛，字符类要带上 U+2E80–U+2EFF。
+    label_re = re.compile(
+        r"([\u4e00-\u9fa5\u2E80-\u2EFF]{2,14})(?:[（(][A-Za-z0-9\-]{1,10}[）)])?[：:]"
+    )
+    last_cut = 0
+    for m in label_re.finditer(part):
+        if m.start(1) == 0:
+            continue
+        core_full = m.group(1)
+        core_check = re.sub(r"[\u2E80-\u2EFF]", "", core_full)
+        for _ in range(6):
+            nxt = re.sub(r"^(?:联合|单药|用于|治疗|及|或|与|和|的|周期|期|个|患者|疾病)+", "", core_check)
+            if nxt == core_check:
+                break
+            core_check = nxt
+        if not _looks_like_disease_name(core_check):
+            continue
+        idx = part.rfind(core_check, m.start(1), m.end(1))
+        cut = idx if idx >= 0 else m.start(1)
+        # 前面只剩「【1】」这类小标题标记时不切，否则已按标题分好的段落会被再切碎
+        if cut - last_cut < 4:
+            continue
+        cuts.append(cut)
+        last_cut = cut
+    if not cuts:
+        return [part]
+    out, prev = [], 0
+    for cut in cuts:
+        out.append(part[prev:cut])
+        prev = cut
+    out.append(part[prev:])
+    return [x.strip() for x in out if x.strip()]
+
+
+_INDICATION_BOILERPLATE_RE = re.compile(
+    # 「附条件批准 / 替代终点 / 完全批准将取决于…」这几句是审批说明，不是适应症；
+    # 说明书里常常紧跟在适应症后面，一拆就变成一条假适应症（吡咯替尼踩过）
+    r"(?:附条件批准|替代终点|完全批准将取决于|长期临床获益)"
+    r"|^(?:本适应症|该适应症|上述适应症|本品的?完全批准|本品批准)"
+)
+_TREATMENT_ANCHOR_RE = re.compile(r"(?:适用于|用于治疗|用于|联合)")
+
+
+def _is_indication_piece(piece: str) -> bool:
+    """这一段到底算不算适应症：套话不算；带治疗锚点、或本身就是病名才算。"""
+    text = re.sub(r"\s+", "", str(piece or ""))
+    if len(text) < 4:
+        return False
+    if _INDICATION_BOILERPLATE_RE.search(text):
+        return False
+    return bool(_TREATMENT_ANCHOR_RE.search(text) or _HAS_DISEASE_NAME_RE.search(text))
+
+
+def _split_long_labeled_part(part: str) -> list[str]:
+    """一个大类底下塞了多个无编号的适应症时，按句号再拆。
+
+    只在「够长 + 至少 3 句」时才拆，避免把「包括……」这类子人群说明切碎。
+    拆出来的套话句（附条件批准等）当场丢掉，别留到下一步变成假适应症。
+    """
+    if len(part) < 150:
+        return [part]
+    sentences = [s.strip() for s in part.split("。") if s.strip()]
+    if len(sentences) < 3:
+        return [part]
+    kept = [s for s in sentences if not _INDICATION_BOILERPLATE_RE.search(s)]
+    return kept
+
+
+_HAS_DISEASE_NAME_RE = re.compile(r"(?:癌|瘤|病|症|炎|肌无力|哮喘|感染|纤维化|硬化|息肉)")
+
+
+def _split_product_sentences(part: str) -> list[str]:
+    """「3）华氏巨球蛋白血症（WM）成人患者。本品联合奥妥珠单抗，适用于：…滤泡性淋巴瘤…」
+    这种：编号只覆盖前半个，后面还挂着一条没编号的适应症（常见于「联合 XX，适用于：」）。
+    只在「。本品…」处切，且切出来的每段都要含病名，避免把一句说明拆成两行。
+    """
+    if "本品" not in part:
+        return [part]
+    segs = [s.strip() for s in re.split(r"(?<=。)(?=本品)", part) if s.strip()]
+    if len(segs) < 2:
+        return [part]
+    if all(_HAS_DISEASE_NAME_RE.search(s) for s in segs):
+        return segs
+    return [part]
+
+
+def _split_slash_names(pieces: list[str]) -> list[str]:
+    """「慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）」这种一条里用斜杠并列两个病名，拆成两条。
+
+    只在这几条都成立时拆：每段都以病名结尾、每段至少 3 个字。
+    「结外NK/T细胞淋巴瘤」的左半边是「结外NK」（没有病名结尾）、「中/长链脂肪乳」不是病名，都不拆。
+    """
+    out: list[str] = []
+    for piece in pieces:
+        if "/" not in piece:
+            out.append(piece)
+            continue
+        segs = [s.strip() for s in re.split(r"\s*/\s*", piece)]
+        if len(segs) >= 2 and all(len(s) >= 3 and _HAS_DISEASE_NAME_RE.search(s) for s in segs):
+            out.extend(segs)
+        else:
+            out.append(piece)
+    return out
+
+
 def _split_numbered(block: str) -> list[str]:
     block = re.sub(r"\s+", "", block)
     block = _strip_declaration_conditions(block)
@@ -142,7 +275,9 @@ def _split_numbered(block: str) -> list[str]:
     for pattern in _NUMBER_STYLES:
         parts = _split_by_number_style(block, pattern)
         if parts:
-            return [sub for p in parts for sub in _split_circled(p)]
+            return [sub for p in parts
+                    for piece in _split_by_disease_label(p)
+                    for sub in _split_circled(piece)]
     # 没有序号、只有【病名】/[病名] 小标题的说明书
     parts = _split_by_headings(block)
     if parts:
@@ -375,6 +510,45 @@ def looks_like_short_fragment(short: str, full) -> bool:
     return False
 
 
+_APPROVAL_DATE_RE = re.compile(r"^(\d{4})[-年./](\d{1,2})[-月./](\d{1,2})日?$")
+
+
+def extract_approval_dates(pdf_bytes: bytes) -> list[dict]:
+    """从申报材料里那张「新增适应症/功能主治… | 获批时间」表抽 (内容, 日期)。
+
+    PDF 抽出来通常是这样的行序：
+        1
+        本品适用于…早期乳腺癌…
+        2025-05-13
+    """
+    try:
+        text = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf_bytes, filetype="pdf"))
+        text = _normalize_compat(text)
+    except Exception:  # noqa: BLE001
+        return []
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    out: list[dict] = []
+    for index, line in enumerate(lines):
+        match = _APPROVAL_DATE_RE.match(line)
+        if not match:
+            continue
+        year, month, day = match.group(1), int(match.group(2)), int(match.group(3))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            continue
+        parts: list[str] = []
+        cursor = index - 1
+        while cursor >= 0 and len(parts) < 8:
+            prev = lines[cursor]
+            if _APPROVAL_DATE_RE.match(prev) or re.fullmatch(r"\d{1,3}", prev) or "获批时间" in prev:
+                break
+            parts.insert(0, prev)
+            cursor -= 1
+        content = re.sub(r"\s+", "", "".join(parts))
+        if len(content) >= 8:
+            out.append({"content": content, "date": f"{year}-{month:02d}-{day:02d}"})
+    return out
+
+
 def extract_indications_from_pdf(pdf_bytes: bytes) -> list[dict]:
     try:
         text = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf_bytes, filetype="pdf"))
@@ -392,9 +566,148 @@ def extract_indications_from_pdf(pdf_bytes: bytes) -> list[dict]:
         block = _strip_declaration_conditions(block)
         block = re.sub(r"\s+", "", block)
         return [
-            {"indication_short": _short(part), "indication_full": part, "approval_country": "中国", "_from_pdf": True}
+            {"indication_short": _short(piece), "indication_full": piece,
+             "approval_country": "中国", "_from_pdf": True}
             for part in _split_numbered(block)
-            if _short(part)
+            for labeled in _split_by_disease_label(part)
+            for sub in _split_product_sentences(labeled)
+            for piece in _split_slash_names(_split_long_labeled_part(sub))
+            if _is_indication_piece(piece) and _short(piece)
         ]
     except Exception:
         return []
+
+
+# ================= 标准说明书（厂家官网 PDF）=================
+_MANUAL_INDICATION_LABELS = ("适应症", "适应证", "功能主治")
+_MANUAL_HEADING_RE = re.compile(r"【\s*[^】]{2,14}\s*】")
+
+
+def _manual_pdf_text(pdf_bytes: bytes) -> str:
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        text = "\n".join(page.get_text() for page in doc)
+        doc.close()
+        # 页眉页脚会插进正文中间（「第2页/共12页」），先清掉
+        text = re.sub(r"第\s*\d+\s*页\s*/\s*共\s*\d+\s*页", "", text)
+        return _normalize_compat(text)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _manual_section(text: str, labels) -> str:
+    """取【适应症】/【用法用量】这一节，到下一个【章节】为止。"""
+    for label in labels:
+        match = re.search(rf"【\s*{label}\s*】([\s\S]*?)(?=【\s*[^】]{{2,14}}\s*】|$)", str(text or ""))
+        if match and match.group(1).strip():
+            return match.group(1)
+    return ""
+
+
+_MANUAL_TITLE_RE = re.compile(r"^([\u4e00-\u9fa5A-Za-z0-9（）()、·\-]{2,20})[：:]$")
+_MANUAL_TITLE_ANCHORS = ("本品", "适用", "用于", "联合")
+_MANUAL_BULLETS = ("●", "•", "·", "▪", "-")
+_MANUAL_NOISE_RE = re.compile(
+    r"^(?:第?\s*\d+\s*页?\s*/?\s*共?\s*\d*\s*页?|\d+\s*/\s*\d+|核准日期|修改日期|"
+    r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日.*)$"
+)
+
+
+def _is_manual_title(line: str) -> bool:
+    """「转移性乳腺癌：」这种独占一行的病名标题（不能是「本品适用于…：」）。"""
+    match = _MANUAL_TITLE_RE.match(line)
+    if not match:
+        return False
+    text = match.group(1)
+    if any(anchor in text for anchor in _MANUAL_TITLE_ANCHORS):
+        return False
+    return not re.search(r"[。；]", text)
+
+
+def _legacy_manual_split(block: str) -> list[dict]:
+    """没有「病名：」标题时退回老的拆法（编号 / 病名标签 / 本品句 / 斜杠）。"""
+    text = re.sub(r"\s+", "", str(block or ""))
+    out: list[dict] = []
+    for part in _split_numbered(text) or [text]:
+        for labeled in _split_by_disease_label(part):
+            for sub in _split_product_sentences(labeled):
+                for piece in _split_slash_names(_split_long_labeled_part(sub)):
+                    if not (_is_indication_piece(piece) and _short(piece)):
+                        continue
+                    record = {"indication_short": _short(piece), "indication_full": piece,
+                              "_from_manual": True, "_manual_title": ""}
+                    if record not in out:
+                        out.append(record)
+    return out
+
+
+def extract_indications_from_manual_pdf(pdf_bytes: bytes) -> list[dict]:
+    """从标准说明书（厂家官网 PDF）取【适应症】。
+
+    结构规则（按真实说明书排的）：
+    - 「病名：」独占一行 = 一条适应症；
+    - 标题下的正文（含 ● 方案列表）属于这一条；● **各自再成一条**；
+    - 整段没有标题时（单段说明），整段算一条；
+    - 返回的 indication_full **不带**「病名：」前缀（前缀信息放在 _manual_title）。
+    """
+    block = _manual_section(_manual_pdf_text(pdf_bytes), _MANUAL_INDICATION_LABELS)
+    if not block:
+        return []
+
+    items: list[dict] = []
+    target: dict | None = None
+    for raw in str(block).splitlines():
+        line = raw.strip()
+        if not line or _MANUAL_NOISE_RE.match(line):
+            continue
+        if _is_manual_title(line):
+            items.append({"title": line.rstrip("：:"), "lead": "", "bullets": []})
+            target = {"item": items[-1], "bullet": None}
+            continue
+        if items and line in _MANUAL_BULLETS:
+            items[-1]["bullets"].append("")
+            target = {"item": items[-1], "bullet": len(items[-1]["bullets"]) - 1}
+            continue
+        if items and line[0] in _MANUAL_BULLETS and len(line) > 1:
+            items[-1]["bullets"].append(line[1:].strip())
+            target = {"item": items[-1], "bullet": len(items[-1]["bullets"]) - 1}
+            continue
+        if not items:
+            items.append({"title": "", "lead": "", "bullets": []})
+            target = {"item": items[-1], "bullet": None}
+        if target is None:
+            continue
+        if target["bullet"] is None:
+            target["item"]["lead"] += line
+        else:
+            target["item"]["bullets"][target["bullet"]] += line
+
+    out: list[dict] = []
+    for item in items:
+        title = str(item["title"] or "").strip()
+        lead = str(item["lead"] or "").strip()
+        bullets = [b.strip() for b in item["bullets"] if b.strip()]
+        texts = bullets if bullets else ([lead] if lead else [])
+        for text in texts:
+            if not (_is_indication_piece(text) or _looks_like_disease_name(title)):
+                continue
+            short = title or _short(text)
+            if not short:
+                continue
+            record = {"indication_short": short, "indication_full": text,
+                      "_from_manual": True, "_manual_title": title}
+            if record not in out:
+                out.append(record)
+    if not any(item["title"] for item in items):
+        # 一段到底、没有「病名：」标题的说明书：退回编号/句读拆分
+        return _legacy_manual_split("".join(item["lead"] for item in items))
+    return out
+
+
+def extract_dosage_from_manual_pdf(pdf_bytes: bytes, max_len: int = 400) -> str:
+    """【用法用量】首段（去掉换行，截断到 max_len）。"""
+    block = _manual_section(_manual_pdf_text(pdf_bytes), ("用法用量",))
+    if not block:
+        return ""
+    clean = re.sub(r"\s+", "", block)
+    return clean[:max_len]

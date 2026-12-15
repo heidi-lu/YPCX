@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+.dxy_cookies.json
+.edge-profile/
 
 # python
 venv/
@@ -25,6 +27,7 @@ nhsa_split/
 # local usage logs / replay snapshots / reports
 snapshots/
 reports/
+logs/
 
 # OS / editor
 .DS_Store

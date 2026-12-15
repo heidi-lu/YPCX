@@ -1,8 +1,12 @@
+import logging
 import os
+
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 from config import DATABASE_URL
 from models import Base
+
+logger = logging.getLogger(__name__)
 
 # 确保路径正确
 engine = create_engine(
@@ -25,38 +29,42 @@ if DATABASE_URL.startswith("sqlite"):
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 def init_db():
-    print("========================================")
-    print("🚀 [DB] 开始检查并初始化数据库表...")
+    # 用 logger 而不是 print：print 的中文/emoji 在 GBK 控制台会抛 UnicodeEncodeError，
+    # 在 Windows 上会把 FastAPI 的 startup 直接打断（已实测）。
+    logger.info("[DB] 开始检查并初始化数据库表...")
     try:
         # 核心建表逻辑
         Base.metadata.create_all(engine)
-        
+
         # 验证表是否真的存在
         inspector = inspect(engine)
         tables = inspector.get_table_names()
-        print(f"✅ [DB] 初始化完成，当前数据库包含表: {tables}")
-        
+        logger.info("[DB] 初始化完成，当前数据库包含表: %s", tables)
+
         if "drugs" not in tables:
-            print("❌ [DB] 严重警告：'drugs' 表未能成功创建！请检查 models.py 的 Base 导入是否正确。")
+            logger.error("[DB] 严重警告：'drugs' 表未能成功创建！请检查 models.py 的 Base 导入是否正确。")
         else:
             cols = [c['name'] for c in inspector.get_columns('drugs')]
             for _col, _ddl in (
                 ("insurance_status_text", "ALTER TABLE drugs ADD COLUMN insurance_status_text VARCHAR(200) DEFAULT ''"),
                 ("price_insurance", "ALTER TABLE drugs ADD COLUMN price_insurance VARCHAR(200) DEFAULT ''"),
                 ("origin_region", "ALTER TABLE drugs ADD COLUMN origin_region VARCHAR(10) DEFAULT ''"),
+                ("approval_year", "ALTER TABLE drugs ADD COLUMN approval_year VARCHAR(20) DEFAULT ''"),
                 ("indication_approval_source", "ALTER TABLE drugs ADD COLUMN indication_approval_source VARCHAR(500) DEFAULT ''"),
                 ("drug_insurance_date", "ALTER TABLE drugs ADD COLUMN drug_insurance_date VARCHAR(100) DEFAULT ''"),
+                ("manual_url", "ALTER TABLE drugs ADD COLUMN manual_url VARCHAR(500) DEFAULT ''"),
+                ("data_note", "ALTER TABLE drugs ADD COLUMN data_note VARCHAR(300) DEFAULT ''"),
+                ("data_source", "ALTER TABLE drugs ADD COLUMN data_source VARCHAR(500) DEFAULT ''"),
             ):
                 if _col not in cols:
                     with engine.begin() as conn:
                         conn.execute(text(_ddl))
-                    print(f"✅ [DB] 已补充字段 {_col}")
-            print(f"✅ [DB] 'drugs' 表字段数: {len(cols)}")
+                    logger.info("[DB] 已补充字段 %s", _col)
+            logger.info("[DB] 'drugs' 表字段数: %s", len(cols))
             if "manual_locked_fields" not in cols:
-                print("⚠️ [DB] 警告：缺少新字段 manual_locked_fields，可能使用了旧代码！")
+                logger.warning("[DB] 警告：缺少新字段 manual_locked_fields，可能使用了旧代码！")
     except Exception as e:
-        print(f"❌ [DB] 初始化表失败: {e}")
-    print("========================================")
+        logger.error("[DB] 初始化表失败: %s", e)
 
 def get_db():
     db = SessionLocal()

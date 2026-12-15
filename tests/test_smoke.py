@@ -11,14 +11,39 @@ from agent import (
     _split_numbered_indications,
     _strength_from_text,
 )
-from build_dict import normalize_execution_date, parse_execution
+from build_dict import DEFAULT_CATALOG_DIR, normalize_execution_date, parse_execution
 from models import Drug
 
 
 @pytest.fixture(scope="module")
 def client():
+    import auth
+    from db import SessionLocal
+    from models import AuditLog, User, UserSession
+
+    username = "pytest_admin"
+    password = "pytest-pass-123"
+
+    def cleanup():
+        with SessionLocal() as s:
+            ids = [u.id for u in s.query(User).filter(User.username == username).all()]
+            if ids:
+                s.query(UserSession).filter(UserSession.user_id.in_(ids)).delete(synchronize_session=False)
+            s.query(User).filter(User.username == username).delete(synchronize_session=False)
+            s.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+            s.commit()
+
+    cleanup()
     with TestClient(main.app) as test_client:
+        with SessionLocal() as s:
+            auth.create_user(
+                s, username, password, "admin", must_change_password=False,
+            )
+        login = test_client.post("/auth/login", json={"username": username, "password": password})
+        assert login.status_code == 200, login.text
+        test_client.headers.update({"X-CSRF-Token": login.json()["csrf_token"]})
         yield test_client
+    cleanup()
 
 
 def test_drugs_endpoint(client):
@@ -131,6 +156,345 @@ def test_execution_date_preferred_over_year_column():
     assert normalize_execution_date("2023-03-01") == "2023年3月1日"
 
 
+def test_edition_map_uses_national_execution_year():
+    """目录版本年 != 进医保年：2019 版 2020-01-01 施行，2026 版 2027-01-01 施行。"""
+    from build_dict import EDITION_MAP
+
+    assert EDITION_MAP[2017] == ("2017", "2017年", "2017")
+    assert EDITION_MAP[2019] == ("2020", "2020年1月1日", "2019")
+    assert EDITION_MAP[2020] == ("2021", "2021年3月1日", "2020")
+    assert EDITION_MAP[2026] == ("2027", "2027年1月1日", "2026")
+    assert len(EDITION_MAP) == 9
+
+
+def test_catalog_sheet_name_is_prefix_matched():
+    from build_dict import sheet_catalog_type
+
+    assert sheet_catalog_type("西药部分") == "基本医保"
+    assert sheet_catalog_type("西药") == "基本医保"
+    assert sheet_catalog_type("中成药") == "基本医保"
+    assert sheet_catalog_type("协议期内谈判药品部分") == "基本医保"
+    assert sheet_catalog_type("竞价药品") == "基本医保"
+    assert sheet_catalog_type("商业健康保险创新药品目录") == "商业健康保险创新药"
+    # 2019 版里这些 sheet 也带「药品名称」列，但都不是目录数据
+    assert sheet_catalog_type("凡例") == ""
+    assert sheet_catalog_type("97种谈判成功药品名单") == ""
+    assert sheet_catalog_type("凡例附表2-复方OTC制剂品种") == ""
+
+
+def test_infer_dosage_form_from_drug_name():
+    from build_dict import infer_dosage_form
+
+    assert infer_dosage_form("注射用维拉苷酶β") == "注射剂"
+    assert infer_dosage_form("富马酸伏诺拉生片") == "片剂"
+    assert infer_dosage_form("丁细牙痛胶囊") == "胶囊剂"
+    assert infer_dosage_form("人凝血因子IX") == ""
+
+
+def test_drug_class_takes_first_segment():
+    from build_dict import primary_drug_class
+
+    assert primary_drug_class("口腔科制剂") == "口腔科制剂"
+    assert primary_drug_class("消化道和代谢方面的药物/其他消化道及代谢用药/酶类") == "消化道和代谢方面的药物"
+
+
+def test_split_name_form_moves_paren_forms_into_dosage_form():
+    """金莲花片（胶囊、颗粒…）→ 名字保留「片」，剂型 = 片 + 括号里的全部剂型。"""
+    from build_dict import split_name_form
+
+    assert split_name_form("金莲花片（胶囊、颗粒、口服液、软胶囊）", "") == (
+        "金莲花片", "片、胶囊、颗粒、口服液、软胶囊")
+    # 已有剂型列时，用它当「自带剂型」
+    assert split_name_form("金莲花片（胶囊、颗粒）", "片剂") == ("金莲花片", "片剂、胶囊、颗粒")
+
+
+def test_split_name_form_keeps_non_form_parens():
+    """括号不是剂型（曾用名、规格、表达系统）时，名字和剂型都不动。"""
+    from build_dict import split_name_form
+
+    assert split_name_form("埃索美拉唑（艾司奥美拉唑）", "口服常释剂型") == (
+        "埃索美拉唑（艾司奥美拉唑）", "口服常释剂型")
+    assert split_name_form("重组人促红素-β（CHO细胞）", "注射剂") == (
+        "重组人促红素-β（CHO细胞）", "注射剂")
+    assert split_name_form("复方氨基酸（18AA、18AA-Ⅰ）", "注射剂") == (
+        "复方氨基酸（18AA、18AA-Ⅰ）", "注射剂")
+
+
+def test_cross_form_match_hits_same_drug_other_form():
+    """药名自带剂型不同也要命中同一条（A 方案配套）。"""
+    entry = main._match_nhi("金莲花胶囊", "胶囊")
+    assert entry is not None
+    assert entry["generic_name"] == "金莲花片"
+    assert "胶囊" in entry["dosage_form"]
+    assert "片" in entry["dosage_form"]
+
+
+def test_dictionary_has_no_split_metadata():
+    """剂型里已含全部剂型，split_to 元数据（及拆分表）已移除。"""
+    assert not any("split_to" in v for v in main.NHI_DICT.values())
+
+
+def test_enumeration_name_merges_forms():
+    """顿号并写名：主名 + 主名+剂型 → 主名，剂型合并。"""
+    from build_dict import split_name_form
+
+    assert split_name_form("云南白药、云南白药片(胶囊)", "") == ("云南白药", "片、胶囊")
+    assert split_name_form("八宝丹、八宝丹胶囊", "") == ("八宝丹", "胶囊")
+    assert split_name_form("一捻金、一捻金胶囊", "") == ("一捻金", "胶囊")
+    # 第一段自带剂型、后面是另一种剂型时，主名去掉末尾剂型词
+    assert split_name_form("消癌平丸、消癌平颗粒(通关藤颗粒)、消癌平片(通关藤片)", "") == ("消癌平", "丸、颗粒、片")
+
+
+def test_no_newline_concat_uses_dosage_form_to_decide():
+    """没有换行的拼接名：剂型不同→拆开；剂型相同→收成主名。"""
+    from build_dict import split_concat_names
+
+    vocab = {"二甲双胍", "二甲双胍II", "补液盐I", "补液盐II"}
+    forms = {"二甲双胍": "口服常释剂型", "二甲双胍II": "缓释控释剂型",
+             "补液盐I": "口服散剂", "补液盐II": "口服散剂"}
+    assert split_concat_names("二甲双胍二甲双胍Ⅱ", vocab, forms) == ["二甲双胍", "二甲双胍II"]
+    assert split_concat_names("补液盐I补液盐II", vocab, forms) == ["补液盐I"]
+    # 词表查不到剂型就不动
+    assert split_concat_names("二甲双胍二甲双胍Ⅱ", vocab, {}) == ["二甲双胍二甲双胍Ⅱ"]
+
+
+def test_cde_name_guard_rejects_other_drug():
+    """CDE 检索到别家的药时不能当成自己的说明书。"""
+    from cde_source import _name_matches
+
+    assert _name_matches("利妥昔单抗", "利妥昔单抗注射液")
+    assert _name_matches("利妥昔单抗注射液", "利妥昔单抗注射液")
+    assert not _name_matches("利妥昔单抗", "司普奇拜单抗注射液")
+    assert not _name_matches("利妥昔单抗", "帕博利珠单抗注射液")
+
+
+def test_flatten_exposes_manual_url():
+    """说明书链接是产品级字段，要原样带到每一行。"""
+    url = "https://www.cde.org.cn/main/xxgk/postmarketpage?acceptidCODE=9c76aed570d20e6338b6c82c89df2877"
+    data = {
+        "generic_name": "利妥昔单抗注射液",
+        "drug_type": "生物药",
+        "products": [{
+            "generic_name": "利妥昔单抗注射液", "brand_name": "汉利康",
+            "manufacturer": "上海复宏汉霖生物制药有限公司", "origin_type": "原研",
+            "dosage_form": "注射剂", "china_approval_date": "2020年", "manual_url": url,
+            "indications": [{"indication_short": "非霍奇金淋巴瘤", "approval_date": "2020年"}],
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows and rows[0]["manual_url"] == url
+
+
+def test_clean_drug_name_strips_junk_but_keeps_legal_names():
+    """入口清洗：去掉尾巴横杠/标点，但不能洗坏合名字（中/长链、α2b、5%）。"""
+    assert main.clean_drug_name("利妥昔单抗-") == "利妥昔单抗"
+    assert main.clean_drug_name("利妥昔单抗。") == "利妥昔单抗"
+    assert main.clean_drug_name("利妥昔单抗（") == "利妥昔单抗"
+    assert main.clean_drug_name("利妥昔单抗（）") == "利妥昔单抗"
+    assert main.clean_drug_name("利妥昔单抗(美罗华)") == "利妥昔单抗(美罗华)"
+    assert main.clean_drug_name("重组人白介素-2") == "重组人白介素-2"
+    assert main.clean_drug_name("中/长链脂肪乳") == "中/长链脂肪乳"
+    assert main.clean_drug_name("重组人干扰素α2b") == "重组人干扰素α2b"
+    assert main.clean_drug_name("葡萄糖(5%)注射液") == "葡萄糖(5%)注射液"
+    # 整串都是分隔符/标点时不给名字
+    assert main.split_drug_names("，。；") == []
+
+
+def test_manual_endpoint_rejects_bad_id(client):
+    """说明书下载接口：非法编号 400，没收录 404。"""
+    assert client.get("/manual/not-a-hex-id").status_code == 400
+    assert client.get("/manual/deadbeefdeadbeefdeadbeef").status_code == 404
+
+
+def test_subtype_validation_ignores_parentheticals():
+    """原文带（CLL）/（SLL），大模型给的子类没有括号，不能被当成「原文里没有」拒掉。"""
+    import indication_llm as L
+
+    full = "①成人慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）患者。"
+    assert L.subset_valid("慢性淋巴细胞白血病/小淋巴细胞淋巴瘤", "淋巴瘤", full)
+    assert L._valid("慢性淋巴细胞白血病/小淋巴细胞淋巴瘤", full)
+
+
+def test_regex_cleanup_strips_age_prefix():
+    """没有走大模型归一的行走正则清洗：去掉人群词，简称取「最后的疾病名（大类）」，
+    具体病名放到分型（中文里最末才是名词，前面都是定语）。"""
+    from agent import _regex_short_cleanup
+
+    products = [{"generic_name": "奥布替尼片", "indications": [
+        {"indication_short": "成人慢性淋巴细胞白血病",
+         "indication_full": "①成人慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）患者。"},
+    ]}]
+    _regex_short_cleanup(products)
+    row = products[0]["indications"][0]
+    # 大类（白血病）由 think 模型给；正则路径只负责去掉人群词
+    assert row["indication_short"] == "慢性淋巴细胞白血病"
+
+
+def test_nmpa_core_name_keeps_different_drugs_apart():
+    """「注射用环磷酰胺」「环磷酰胺片」是同一个药，「注射用异环磷酰胺」不是。"""
+    from nmpa_source import _core
+
+    assert _core("注射用环磷酰胺") == "环磷酰胺"
+    assert _core("环磷酰胺片") == "环磷酰胺"
+    assert _core("注射用异环磷酰胺") == "异环磷酰胺"
+
+
+def test_slash_joined_indications_are_split():
+    """「慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）」要拆成两条；
+    但 NK/T、中/长链 这种斜杠是名字一部分的不能拆。"""
+    from indication_regex import _split_slash_names
+
+    assert _split_slash_names(["慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）"]) == [
+        "慢性淋巴细胞白血病（CLL）", "小淋巴细胞淋巴瘤（SLL）"]
+    assert _split_slash_names(["结外NK/T细胞淋巴瘤"]) == ["结外NK/T细胞淋巴瘤"]
+    assert _split_slash_names(["中/长链脂肪乳"]) == ["中/长链脂肪乳"]
+
+
+def test_numbered_block_splits_slash_subtypes():
+    """一条编号里并列两个病名时，最终要出两行，简称分别取大类。"""
+    import re
+
+    import agent
+    from indication_regex import (
+        _short, _split_by_disease_label, _split_long_labeled_part, _split_numbered,
+        _split_product_sentences, _split_slash_names,
+    )
+
+    block = ("1）既往至少接受过一种治疗的套细胞淋巴瘤（MCL）成人患者。"
+             "2）慢性淋巴细胞白血病（CLL）/小淋巴细胞淋巴瘤（SLL）成人患者。")
+    pieces = [
+        piece
+        for part in _split_numbered(re.sub(r"\s+", "", block))
+        for labeled in _split_by_disease_label(part)
+        for sub in _split_product_sentences(labeled)
+        for piece in _split_slash_names(_split_long_labeled_part(sub))
+        if _short(piece)
+    ]
+    assert len(pieces) == 3
+    products = [{"generic_name": "泽布替尼胶囊", "indications": [
+        {"indication_short": _short(p), "indication_full": p} for p in pieces]}]
+    agent._regex_short_cleanup(products)
+    shorts = [i["indication_short"] for i in products[0]["indications"]]
+    assert "慢性淋巴细胞白血病" in shorts and "小淋巴细胞淋巴瘤" in shorts
+
+
+def test_web_product_fallback_skips_when_products_exist():
+    """已有产品时不做网搜建档（避免多花钱、多出重复行）。"""
+    from agent import _build_product_from_web
+
+    products = [{"generic_name": "环磷酰胺", "indications": []}]
+    _build_product_from_web("环磷酰胺", products)
+    assert len(products) == 1
+
+
+def test_web_date_accepts_year_only():
+    """老药常常只有年份：2001年首次在中国获批 → 存「2001年」，不硬编月份。"""
+    from agent import _validate_web_date
+
+    assert _validate_web_date("2001") == "2001年"
+    assert _validate_web_date("2001年首次在中国获得批准上市") == "2001年"
+    assert _validate_web_date("1959-11") == "1959-11"
+    assert _validate_web_date("2020年4月") == "2020-04"
+    assert _validate_web_date("") == ""
+
+
+def test_low_source_note_only_when_no_file_and_no_date():
+    """没有医保局材料、又没有上市时间的行才写数据来源说明。"""
+    from agent import _mark_low_source_products
+
+    products = [
+        {"generic_name": "环磷酰胺", "nhsa_pdf_url": "", "nhsa_ppt_url": "",
+         "china_approval_date": "", "origin_type": "原研"},
+        {"generic_name": "某仿制药", "nhsa_pdf_url": "", "nhsa_ppt_url": "",
+         "china_approval_date": "", "origin_type": "仿制"},
+        {"generic_name": "有文件", "nhsa_pdf_url": "http://x", "nhsa_ppt_url": "", "china_approval_date": ""},
+        {"generic_name": "有时间", "nhsa_pdf_url": "", "nhsa_ppt_url": "", "china_approval_date": "1959-11"},
+    ]
+    _mark_low_source_products(products)
+    assert products[0]["data_note"] == "该药品上市时间较早，仅返回进口原研药信息"
+    assert products[1]["data_note"] == "该药品上市时间较早，仅有网搜信息，上市时间待核实"
+    assert "data_note" not in products[2]
+    assert "data_note" not in products[3]
+
+
+def test_match_source_keeps_real_url_only():
+    """大模型给的来源必须能对回搜索结果里的真实链接。"""
+    from agent import _match_source
+
+    hits = [{"url": "https://synapse.zhihuiya.com/drug/a1c7", "title": "Cyclophosphamide"},
+            {"url": "https://www.hengrui.com/media/detail-78.html", "title": "恒瑞"}]
+    assert _match_source("https://synapse.zhihuiya.com/drug/a1c7", hits) == "https://synapse.zhihuiya.com/drug/a1c7"
+    # 只给域名 → 对回同域名的真实链接
+    assert _match_source("https://synapse.zhihuiya.com/other", hits) == "https://synapse.zhihuiya.com/drug/a1c7"
+    assert _match_source("", hits) == ""
+
+
+def test_is_valid_drug_name_flags_special_chars():
+    """前端/接口用的是「直接拒绝并提示」，不是偷偷清洗。"""
+    assert main.is_valid_drug_name("利妥昔单抗")
+    assert main.is_valid_drug_name("中/长链脂肪乳")
+    assert main.is_valid_drug_name("重组人干扰素α2b")
+    assert main.is_valid_drug_name("葡萄糖(5%)注射液")
+    assert main.is_valid_drug_name("利妥昔单抗(美罗华)")
+    assert not main.is_valid_drug_name("利妥昔单抗-")
+    assert not main.is_valid_drug_name("利妥昔单抗。")
+    assert not main.is_valid_drug_name("利 妥昔")      # 空格也算
+    assert not main.is_valid_drug_name("A")
+
+
+def test_catalog_paths_skips_excel_lock_file(tmp_path):
+    from build_dict import catalog_paths
+
+    (tmp_path / "2019年国家医保药品目录.xlsx").write_bytes(b"")
+    (tmp_path / "~$2019年国家医保药品目录.xlsx").write_bytes(b"")
+    (tmp_path / "~$2025年国家医保药品目录（含商业健康保险创新药品目录）.xlsx").write_bytes(b"")
+
+    found = catalog_paths(str(tmp_path))
+    assert [year for year, _ in found] == [2019]
+
+
+def test_split_concat_names_splits_two_drugs_in_one_cell():
+    from build_dict import split_concat_names
+
+    vocab = {"水飞蓟宾", "水飞蓟宾葡甲胺"}
+    assert split_concat_names("水飞蓟宾\n水飞蓟宾葡甲胺", vocab) == ["水飞蓟宾", "水飞蓟宾葡甲胺"]
+
+
+def test_split_concat_names_keeps_wrapped_spec_list():
+    """换行发生在括号里 → 只是一个名字折行，不能拆。"""
+    from build_dict import split_concat_names
+
+    text = "复方氨基酸（18AA、18AA-Ⅰ、\n18AA-Ⅱ、18AA-Ⅲ、18AA-Ⅴ）"
+    assert split_concat_names(text, {"复方氨基酸(18AA)"}) == ["复方氨基酸（18AA、18AA-Ⅰ、18AA-Ⅱ、18AA-Ⅲ、18AA-Ⅴ）"]
+
+
+def test_split_concat_names_collapses_roman_numeral_variants():
+    """同一药的多规格：去掉前缀只剩 Ⅰ/Ⅱ → 收成主名，不拆成假药。"""
+    from build_dict import split_concat_names
+
+    text = "单硝酸异山梨酯\n单硝酸异山梨酯Ⅰ\n单硝酸异山梨酯Ⅱ"
+    assert split_concat_names(text, {"单硝酸异山梨酯"}) == ["单硝酸异山梨酯"]
+
+
+def test_split_concat_names_keeps_fixed_combination():
+    """真复方（没有换行、两段都不是已知药名并列）保持原样。"""
+    from build_dict import split_concat_names
+
+    assert split_concat_names("阿莫西林舒巴坦", {"阿莫西林", "舒巴坦"}) == ["阿莫西林舒巴坦"]
+    assert split_concat_names("布地奈德福莫特罗", {"布地奈德", "福莫特罗"}) == ["布地奈德福莫特罗"]
+
+
+def test_form_alias_follows_fanjian():
+    """凡例附表1：具体剂型归到合并归类剂型。"""
+    from build_dict import load_form_alias
+
+    alias = load_form_alias(DEFAULT_CATALOG_DIR)
+    assert alias.get("片剂") == "口服常释剂型"
+    assert alias.get("注射液") == "注射剂"
+    assert alias.get("滴眼液") == "滴眼剂"
+    assert alias.get("口服常释剂型") == "口服常释剂型"
+
+
 def test_alias_matches_old_name():
     entry = main._match_nhi("多拉司琼", "注射剂")
     assert entry is not None
@@ -145,14 +509,11 @@ def test_alias_key_matches_form_variant():
     assert entry["dosage_form"] == "胶囊剂"
 
 
-def test_split_metadata_and_parenthesis_merge():
-    composite = main._match_nhi("脑血康丸（片胶囊颗粒口服液滴丸）", "口服液")
-    assert composite is not None
-    assert "脑血康丸" in composite["split_to"]
-
+def test_parenthesis_forms_stay_in_dosage_form():
+    """原来「一个条目覆盖多剂型」靠 split_to 注释，现在直接写进剂型字段。"""
     merged = main._match_nhi("脑血康片（滴丸）", "滴丸")
     assert merged is not None
-    assert merged["dosage_form"] == "滴丸"
+    assert "滴丸" in merged["dosage_form"]
     assert "2021" in merged["restriction_timeline"]
     assert "2026" in merged["restriction_timeline"]
 
@@ -173,9 +534,10 @@ def test_flatten_returns_execution_date():
     }
     rows = main.flatten_to_rows(data)
     assert rows
-    assert rows[0]["drug_insurance_date"] == "2017年"
-    # 医保目录优先，不因获批时间去否定目录年份
-    assert rows[0]["indication_insurance_date"] == "2017年"
+    # 药品级：不能早于该产品上市时间（2020 上市的药不可能 2017 年就进医保）
+    assert rows[0]["drug_insurance_date"] == "2020年1月1日"
+    # 适应症级：医保目录优先，不因获批时间去否定目录年份（只保留状态文字一个字段）
+    assert rows[0]["insurance_status_text"].startswith("2017年进入")
 
 
 def test_asthma_display_keeps_subtype():
@@ -709,6 +1071,7 @@ def test_short_cleanup_repairs_fragment_without_dictionary():
         },
     ]}]
     _regex_short_cleanup(products)
+    # 正则路径给具体病名；大类（肝癌）由 think 模型给
     assert [i["indication_short"] for i in products[0]["indications"]] == [
         "慢性鼻窦炎伴鼻息肉", "肝细胞癌", "黑色素瘤",
     ]
@@ -884,6 +1247,9 @@ def test_web_inds_only_recent_and_uncovered():
 def test_add_latest_generics(monkeypatch):
     import agent
 
+    # NMPA 境内批件没给出商品名 → 退回网搜
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic",
+                        lambda *a, **k: {"total": 0, "rows": []})
     monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [{"title": "x", "content": "新获批 安健宁"}])
     monkeypatch.setattr(agent, "_call_llm", lambda prompt, cls, **kwargs: cls(generics=[{
         "brand_name": "安健宁", "manufacturer": "海正博锐", "approval_date": "2026-01",
@@ -902,6 +1268,610 @@ def test_add_latest_generics(monkeypatch):
     assert generic["origin_type"] == "仿制"
     assert generic["brand_name"] == "安健宁"
     assert generic["indications"][0]["indication_short"] == "类风湿关节炎"
+
+
+def test_nmpa_generics_built_from_official_list(monkeypatch):
+    """境内批件里带商品名的企业直接建仿制行：厂家/文号/年份用官方数据，不再网搜。"""
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 2,
+        "rows": [
+            {"manufacturer": "海正博锐", "brand_name": "安健宁", "reg_no": "国药准字S20240029",
+             "year": 2024, "dosage_form": "注射剂", "specification": "40mg/0.8ml",
+             "reg_category": "治疗用生物制品：3.3类", "scope": "境内生产药品"},
+            # 已经有的那家（原研艾伯维）不能再建一行
+            {"manufacturer": "艾伯维", "brand_name": "修美乐", "reg_no": "S20200001",
+             "year": 2020, "reg_category": "", "scope": "境内生产药品"},
+        ],
+    })
+
+    def _no_web_search(*args, **kwargs):
+        raise AssertionError("NMPA 已给出商品名时不该再网搜")
+
+    monkeypatch.setattr(agent, "ds_search", _no_web_search)
+
+    products = [{
+        "generic_name": "阿达木单抗注射液", "brand_name": "修美乐", "manufacturer": "艾伯维",
+        "origin_type": "原研", "origin_region": "进口", "dosage_form": "注射剂",
+        "indications": [{"indication_short": "类风湿关节炎", "indication_full": "类风湿关节炎",
+                         "approval_country": "中国", "approval_date": ""}],
+    }]
+    info = agent._add_latest_generics(products, "阿达木单抗注射液", "2025-11", {"修美乐"})
+    assert len(products) == 2
+    assert info["total"] == 2 and info["added"] == 1
+    generic = products[1]
+    assert generic["brand_name"] == "安健宁"
+    assert generic["manufacturer"] == "海正博锐"
+    assert generic["origin_type"] == "仿制"
+    # 官方只到年份，别硬编月份
+    assert generic["china_approval_date"] == "2024年"
+    assert generic["specification"] == "40mg/0.8ml"
+
+
+def test_nmpa_generics_build_rows_without_brand(monkeypatch):
+    """境内批件没有商品名也要建档（厂家/年份先落地），商品名留给后面 CDE/网搜补。"""
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 1,
+        "rows": [{"manufacturer": "药源生物科技（启东）有限公司", "brand_name": "",
+                  "reg_no": "国药准字H20244222", "year": 2024, "dosage_form": "片剂",
+                  "specification": "40mg", "scope": "境内生产药品"}],
+    })
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("境内能建档就不该退回网搜")))
+
+    products = [{
+        "generic_name": "马来酸奈拉替尼片", "brand_name": "贺俪安", "manufacturer": "Excella",
+        "origin_type": "原研", "origin_region": "进口", "dosage_form": "片剂",
+        "indications": [{"indication_short": "乳腺癌", "indication_full": "乳腺癌",
+                         "approval_country": "中国", "approval_date": ""}],
+    }]
+    agent._add_latest_generics(products, "马来酸奈拉替尼片", "2025-11", {"贺俪安"})
+    assert len(products) == 2
+    row = products[1]
+    assert row["manufacturer"] == "药源生物科技"
+    assert row["brand_name"] == ""
+    assert row["china_approval_date"] == "2024年"
+    assert row["indications"][0]["indication_short"] == "乳腺癌"
+    # 适应症是照抄别人的，要标注清楚
+    assert row["data_note"] == "参考原研"
+
+
+def test_nmpa_generics_truncated_after_five(monkeypatch):
+    """仿制药超过 5 家只建 5 行，并把 total/truncated 带出去给前端提示。"""
+    import agent
+
+    rows = [{"manufacturer": f"厂家{i}", "brand_name": "", "year": 2020 + i, "reg_no": f"H{2020 + i}"}
+            for i in range(5)]
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 12, "rows": rows})
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [])
+
+    products = [{
+        "generic_name": "某药片", "brand_name": "原研名", "manufacturer": "外企",
+        "origin_type": "原研", "dosage_form": "片剂",
+        "indications": [{"indication_short": "乳腺癌", "indication_full": "乳腺癌",
+                         "approval_country": "中国", "approval_date": ""}],
+    }]
+    info = agent._add_latest_generics(products, "某药片", "2025-11", set())
+    assert len(products) == 6            # 原研 1 + 仿制 5
+    assert info["added"] == 5
+    assert info["total"] == 12
+    assert info["truncated"] is True
+
+
+def test_nmpa_domestic_rows_grouped_by_manufacturer():
+    """一个企业多个批准文号只留最早的；生产单位为空的也保留（空厂家也建档）。"""
+    from nmpa_source import _group_by_manufacturer
+
+    rows = [
+        {"manufacturer": "齐鲁制药有限公司", "reg_no": "国药准字S20258024"},
+        {"manufacturer": "齐鲁制药有限公司", "reg_no": "国药准字S20240029"},
+        {"manufacturer": "上海复宏汉霖生物医药有限公司", "reg_no": "国药准字S20200019"},
+        {"manufacturer": "", "reg_no": "国药准字S20260001"},
+    ]
+    grouped = _group_by_manufacturer(rows)
+    assert len(grouped) == 3
+    qilu = next(r for r in grouped if r["manufacturer"] == "齐鲁制药有限公司")
+    assert qilu["reg_no"] == "国药准字S20240029"
+    assert any(r["manufacturer"] == "" for r in grouped)
+
+
+def test_conditional_approval_sentence_is_not_an_indication():
+    """「本适应症是基于替代终点…附条件批准」是审批说明，不能变成一条适应症。
+
+    吡咯替尼说明书原文里，这句和「完全批准将取决于…」紧跟在新辅助治疗后面，
+    以前按句号拆开后会多出两条假适应症，简称还是「本适应症是基于替代终点病」。
+    """
+    import re
+
+    from indication_regex import (
+        _is_indication_piece, _short, _split_by_disease_label, _split_long_labeled_part,
+        _split_numbered, _split_product_sentences, _split_slash_names,
+    )
+
+    assert _is_indication_piece("本适应症是基于替代终点病理完全缓解率的提高给予的附条件批准") is False
+    assert _is_indication_piece("本适应症的完全批准将取决于正在开展的辅助治疗研究能否证实长期临床获益") is False
+    assert _is_indication_piece("适用于表皮生长因子受体2（HER2）阳性的复发或转移性乳腺癌患者") is True
+
+    block = (
+        "1、本品联合卡培他滨，适用于治疗表皮生长因子受体2（HER2）阳性、既往未接受或接受过曲妥珠单抗"
+        "的复发或转移性乳腺癌患者。使用本品前患者应接受过蒽环类或紫杉类化疗。"
+        "2、本品与曲妥珠单抗和多西他赛联合，适用于治疗表皮生长因子受体2（HER2）阳性、晚期阶段未接受过"
+        "抗HER2治疗的复发或转移性乳腺癌患者。"
+        "早期或局部晚期乳腺癌本品与曲妥珠单抗和多西他赛联合，适用于表皮生长因子受体2（HER2）阳性早期"
+        "或局部晚期乳腺癌患者的新辅助治疗。"
+        "本适应症是基于替代终点病理完全缓解率的提高给予的附条件批准。"
+        "本适应症的完全批准将取决于正在开展的辅助治疗研究能否证实本品在早期或局部晚期乳腺癌患者中的"
+        "长期临床获益。"
+    )
+    pieces = [
+        piece
+        for part in _split_numbered(re.sub(r"\s+", "", block))
+        for labeled in _split_by_disease_label(part)
+        for sub in _split_product_sentences(labeled)
+        for piece in _split_slash_names(_split_long_labeled_part(sub))
+        if _is_indication_piece(piece) and _short(piece)
+    ]
+    assert len(pieces) == 3
+    assert not any("附条件批准" in p or p.startswith("本适应症") for p in pieces)
+    assert any("新辅助治疗" in p for p in pieces)
+
+
+def test_pdf_indications_skip_conditional_approval_boilerplate():
+    """整条 PDF 路径也要过：构造一份带「说明书全部适应症」块的 PDF，
+    抽出来的不能有「本适应症是基于…附条件批准」这种审批说明。"""
+    import pymupdf
+
+    from indication_regex import extract_indications_from_pdf
+
+    body = (
+        "说明书全部适应症/功能主治\n"
+        "1、本品联合卡培他滨，适用于治疗表皮生长因子受体2（HER2）阳性、既往未接受或接受过曲妥珠单抗的"
+        "复发或转移性乳腺癌患者。使用本品前患者应接受过蒽环类或紫杉类化疗。"
+        "2、本品与曲妥珠单抗和多西他赛联合，适用于治疗表皮生长因子受体2（HER2）阳性、晚期阶段未接受过"
+        "抗HER2治疗的复发或转移性乳腺癌患者。"
+        "本适应症是基于替代终点病理完全缓解率的提高给予的附条件批准。"
+        "本适应症的完全批准将取决于正在开展的辅助治疗研究能否证实长期临床获益。\n"
+        "现行医保目录的医保支付范围\n"
+        "1.表皮生长因子受体2(HER2)阳性的复发或转移性乳腺癌患者。\n"
+    )
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(40, 40, 560, 780), body, fontname="china-s", fontsize=9)
+    data = doc.tobytes()
+    doc.close()
+
+    rows = extract_indications_from_pdf(data)
+    assert rows, "PDF 路径没抽出适应症"
+    assert not any("附条件批准" in r["indication_full"] or "本适应症" in r["indication_full"]
+                   for r in rows)
+    assert any("乳腺癌" in r["indication_short"] for r in rows)
+
+
+def test_manufacturer_english_fullname_maps_to_chinese():
+    """NMPA 详情页给的是英文全称，要归到中文厂家；赫赛汀 → 罗氏。"""
+    from agent import normalize_manufacturer
+
+    assert normalize_manufacturer("Roche Pharma (Schweiz) AG") == "罗氏"
+    assert normalize_manufacturer("Genentech Inc.") == "罗氏"
+    assert normalize_manufacturer("pfizer italia") == "辉瑞"
+    assert normalize_manufacturer("Novartis Pharma Schweiz AG") == "诺华"
+    # 奈拉替尼原研（贺俪安）的登记生产厂商是 Excella，按业务口径归到皮尔法伯
+    assert normalize_manufacturer("Excella GmbH & Co. KG") == "皮尔法伯"
+    # 中文厂家还是原来的简化规则
+    assert normalize_manufacturer("上海复宏汉霖生物医药有限公司") == "上海复宏汉霖生物医药"
+
+
+def test_canonical_drug_name_fixes_variant_characters():
+    """PDF 文本层带出来的部首/扩展A 异体字要纠回医保字典正字。"""
+    from agent import canonical_drug_name
+
+    assert canonical_drug_name("⻢来酸奈拉替尼片") == "马来酸奈拉替尼片"
+    assert canonical_drug_name("哌柏西利㬵囊") == "哌柏西利胶囊"
+    # 正字原样返回
+    assert canonical_drug_name("注射用曲妥珠单抗") == "注射用曲妥珠单抗"
+    # 字典里没有的药不乱改
+    assert canonical_drug_name("某不存在的药片") == "某不存在的药片"
+
+
+def test_canonical_name_never_swaps_two_real_drugs():
+    """回归：以前「同长度差一个字就照字典改」把奥拉帕利改成了尼拉帕利。"""
+    from agent import canonical_drug_name, variant_normalized_name
+
+    assert canonical_drug_name("奥拉帕利") == "奥拉帕利"
+    assert canonical_drug_name("尼拉帕利") == "尼拉帕利"
+    assert canonical_drug_name("奥拉帕利片") == "奥拉帕利片"
+    # 编码层归一仍然生效（只动部首补充码位）
+    assert variant_normalized_name("⻢来酸奈拉替尼片") == "马来酸奈拉替尼片"
+
+
+def test_lookup_nmpa_falls_back_to_variant_name(monkeypatch):
+    """原名查不到才用归一化名再试，且只换搜索词、不改显示名。"""
+    import agent
+
+    calls = []
+
+    def fake_lookup(name):
+        calls.append(name)
+        if name == "马来酸奈拉替尼片":
+            return {"found": True, "product_name": "马来酸奈拉替尼片"}
+        return {}
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", fake_lookup)
+    hit, used = agent._lookup_nmpa("⻢来酸奈拉替尼片")
+    assert hit.get("found") is True
+    assert used == "马来酸奈拉替尼片"
+    assert calls == ["⻢来酸奈拉替尼片", "马来酸奈拉替尼片"]
+
+
+def test_overseas_indications_need_evidence(monkeypatch):
+    """海外适应症必须有原文依据：别的药（ABILIFY）的适应症不能塞进哌柏西利。"""
+    import agent
+
+    prod = {
+        "generic_name": "哌柏西利胶囊", "brand_name": "爱博新",
+        "indications": [{"indication_short": "乳腺癌", "indication_full": "乳腺癌",
+                         "approval_country": "中国", "approval_date": ""}],
+    }
+    hits = [
+        {"title": "爱博新 (哌柏西利)",
+         "content": "本品适用于局部晚期或转移性乳腺癌；另有胃癌适应症（2018年7月获批）"},
+        {"title": "ABILIFY (aripiprazole)", "content": "Schizophrenia; Tourette's disorder"},
+    ]
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [])
+    # 资料过滤：只留后面那条真的提到哌柏西利/爱博新的
+    kept = agent._hits_about_drug(prod, hits)
+    assert len(kept) == 1 and "爱博新" in kept[0]["title"]
+
+    overseas = type("OverseasResult", (), {"overseas_indications": [
+        {"brand_name": "ABILIFY", "country": "美国", "indication_short": "精神分裂症",
+         "approval_date": "2016-08-18"},
+        {"brand_name": "爱博新", "country": "美国", "indication_short": "乳腺癌",
+         "approval_date": "2018-07"},
+        {"brand_name": "爱博新", "country": "美国", "indication_short": "胃癌",
+         "approval_date": "2018-07"},
+    ]})()
+    agent._apply_overseas_indications(prod, overseas, kept, set(), "爱博新")
+
+    shorts = [i["indication_short"] for i in prod["indications"]]
+    # 精神分裂症：资料里没有 → 丢；乳腺癌：已是中国适应症 → 丢
+    assert "精神分裂症" not in shorts
+    assert shorts.count("乳腺癌") == 1
+    # 胃癌原文里有、且没过 → 收，日期也在原文里 → 留
+    added = [i for i in prod["indications"] if i["indication_short"] == "胃癌"]
+    assert added and added[0]["approval_country"] == "美国"
+    assert added[0]["approval_date"] == "2018-07"
+
+
+def test_brand_must_really_belong_to_generic(monkeypatch):
+    """商品名校验要问「它是哪个通用名的」，不能问「它是不是 X 的商品名」。"""
+    import agent
+
+    monkeypatch.setattr(agent, "_official_brand_names", lambda generic: set())
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [
+        {"title": "氟唑帕利胶囊（艾瑞颐）", "content": "氟唑帕利胶囊（商品名：艾瑞颐）说明书"}])
+    monkeypatch.setattr(agent, "_call_llm", lambda prompt, cls, **kw: cls(
+        generic_name="氟唑帕利胶囊", evidence="氟唑帕利胶囊（商品名：艾瑞颐）说明书"))
+
+    # 奥拉帕利 查出了 氟唑帕利 的品牌 → 必须判 false
+    assert agent._brand_matches_generic("奥拉帕利片", "艾瑞颐") is False
+
+    # 真属于本药的品牌 → true
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [
+        {"title": "利普卓", "content": "奥拉帕利片（商品名：利普卓）说明书"}])
+    monkeypatch.setattr(agent, "_call_llm", lambda prompt, cls, **kw: cls(
+        generic_name="奥拉帕利片", evidence="奥拉帕利片（商品名：利普卓）说明书"))
+    assert agent._brand_matches_generic("奥拉帕利片", "利普卓") is True
+
+    # NMPA 官方记录里有这个商品名 → 直接通过，不再问大模型
+    monkeypatch.setattr(agent, "_official_brand_names", lambda generic: {"汉曲优"})
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("官方已有商品名时不该再网搜")))
+    assert agent._brand_matches_generic("注射用曲妥珠单抗", "汉曲优") is True
+
+
+def test_vendor_manual_identity_and_matching(monkeypatch):
+    """官网 PDF 说明书：靠内文的「通用名/商品名/企业名称」认厂家，认错就不收。"""
+    from agent import _pdf_identity, _vendor_manual_matches
+
+    text = ("【药品名称】通用名称：马来酸奈拉替尼片 商品名称：汉奈佳 "
+            "英文名称：Neratinib Maleate Tablets\n"
+            "【生产企业】企业名称：上海复宏汉霖生物医药有限公司")
+    ident = _pdf_identity(text)
+    assert ident["generic"] == "马来酸奈拉替尼片"
+    assert ident["brand"] == "汉奈佳"
+    assert "复宏汉霖" in ident["company"]
+
+    prod = {"generic_name": "马来酸奈拉替尼片", "brand_name": "汉奈佳", "manufacturer": "复宏汉霖"}
+    assert _vendor_manual_matches(prod, ident) is True
+    # 厂家对不上（Pierre Fabre 的说明书不能贴给复宏汉霖那行）
+    assert _vendor_manual_matches(prod, dict(ident, company="Pierre Fabre Médicament")) is False
+    # 药名对不上（尼拉帕利的说明书不能贴给奈拉替尼）
+    assert _vendor_manual_matches(prod, dict(ident, generic="甲苯磺酸尼拉帕利胶囊")) is False
+    # 本行没有商品名时，只要求厂家 + 通用名对得上
+    assert _vendor_manual_matches(dict(prod, brand_name=""), ident) is True
+
+
+def test_vendor_manual_saved_locally(monkeypatch, tmp_path):
+    """官网 PDF 存到本地，返回 /manual/v<hash>（前端点开就是这份文件）。"""
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "MANUAL_DIR", str(tmp_path))
+    url = "https://www.henlius.com/upload/汉奈佳.pdf"
+    rel = agent._save_vendor_manual(url, b"%PDF-1.4 test")
+    assert rel.startswith("/manual/v") and len(rel) == len("/manual/v") + 32
+    saved = tmp_path / (rel.rsplit("/", 1)[-1] + ".pdf")
+    assert saved.is_file() and saved.read_bytes() == b"%PDF-1.4 test"
+    # 同一 URL 重复保存不会写出第二份
+    assert agent._save_vendor_manual(url, b"%PDF-1.4 test") == rel
+    assert len(list(tmp_path.glob("*.pdf"))) == 1
+
+
+def test_vendor_manual_domain_fallback():
+    """PDF 内文没印企业名称时，用域名认厂家（pierre-fabre.com ↔ 皮尔法伯）。"""
+    from agent import _domain_matches_manufacturer, _vendor_manual_matches
+
+    prod = {"generic_name": "马来酸奈拉替尼片", "brand_name": "贺俪安", "manufacturer": "皮尔法伯"}
+    ident = {"generic": "马来酸奈拉替尼片", "brand": "贺俪安®，NERLYNX®", "company": ""}
+    url = "https://static.pierre-fabre.com/corpo/sites/x/%E8%AF%B4%E6%98%8E%E4%B9%A6.pdf"
+    assert _domain_matches_manufacturer(url, "皮尔法伯") is True
+    assert _vendor_manual_matches(prod, ident, url) is True
+    # 域名对不上、内文又没企业名 → 不能收
+    assert _vendor_manual_matches(prod, ident, "https://www.example.com/a.pdf") is False
+    # 内文写了别家企业 → 域名对也不收
+    assert _vendor_manual_matches(prod, dict(ident, company="上海复宏汉霖生物医药有限公司"), url) is False
+
+
+def _make_manual_pdf(body: str) -> bytes:
+    """造一份标准格式说明书 PDF（【适应症】/【用法用量】/【生产企业】）。"""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(40, 40, 560, 780), body, fontname="china-s", fontsize=9)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_manual_pdf_indications_and_dosage():
+    """厂家官网说明书走【适应症】章节抽病名，不再靠医保局 PDF 的那个标记。"""
+    from indication_regex import extract_dosage_from_manual_pdf, extract_indications_from_manual_pdf
+
+    pdf = _make_manual_pdf(
+        "【药品名称】通用名称：马来酸奈拉替尼片\n"
+        "【适应症】1、本品联合卡培他滨，适用于治疗表皮生长因子受体2（HER2）阳性的复发或转移性乳腺癌患者。"
+        "2、本品适用于HER2阳性的早期乳腺癌成年患者，在接受含曲妥珠单抗辅助治疗之后的强化辅助治疗。\n"
+        "【用法用量】推荐剂量为每次40mg，每日一次，随餐服用。\n"
+        "【生产企业】企业名称：药源生物科技（启东）有限公司\n"
+    )
+    indications = extract_indications_from_manual_pdf(pdf)
+    shorts = [i["indication_short"] for i in indications]
+    assert len(indications) >= 2
+    assert all("乳腺癌" in s for s in shorts)
+    assert "乳腺癌" in extract_dosage_from_manual_pdf(pdf) or extract_dosage_from_manual_pdf(pdf)
+
+
+def test_legacy_drug_builds_from_nmpa_then_manual(monkeypatch):
+    """老药线：NMPA 建档（原研 + 境内厂家）→ 官网说明书解析适应症 → 其余留空。"""
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境外生产药品", "reg_no": "国药准字HJ20200009",
+        "product_name": "马来酸奈拉替尼片", "brand_name": "贺俪安",
+        "holder": "Excella GmbH & Co. KG", "manufacturer": "Excella GmbH & Co. KG",
+        "dosage_form": "片剂", "specification": "40mg", "country": "德国",
+    })
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 1,
+        "rows": [{"manufacturer": "药源生物科技（启东）有限公司", "brand_name": "",
+                  "year": 2024, "dosage_form": "片剂", "specification": "40mg",
+                  "reg_no": "国药准字H20244222", "scope": "境内生产药品"}],
+    })
+    manual = _make_manual_pdf(
+        "【药品名称】通用名称：马来酸奈拉替尼片\n"
+        "【适应症】本品适用于HER2阳性的早期乳腺癌成年患者。\n"
+        "【用法用量】每次40mg，每日一次。\n"
+        "【生产企业】企业名称：药源生物科技（启东）有限公司\n"
+    )
+
+    def _fake_vendor(prod):
+        if "药源" in str(prod.get("manufacturer") or ""):
+            return "/manual/vtest", {"generic": "马来酸奈拉替尼片", "brand": "",
+                                     "company": "药源生物科技（启东）有限公司"}, manual
+        return "", {}, b""
+
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", _fake_vendor)
+    monkeypatch.setattr(agent, "_supplement_public_sources", lambda products: 0)
+    # 原研上市时间那步会走目录集/网搜，测试里挡掉
+    monkeypatch.setattr(agent.catalog_source, "lookup", lambda *a, **k: {})
+    monkeypatch.setattr(agent, "_lookup_listing_date", lambda *a, **k: ("", ""))
+    data = agent._fetch_legacy_drug("马来酸奈拉替尼片", normalize=False)
+    products = data["products"]
+    assert len(products) == 2                       # 原研 + 境内 1 家
+    originator = products[0]
+    generics = products[1]
+    assert originator["brand_name"] == "贺俪安"
+    assert originator["origin_type"] == "原研" and originator["origin_region"] == "进口"
+    # 原研行没拿到说明书 → 适应症留空（不退回网搜）
+    assert originator["indications"] == []
+    # 境内那家拿到了说明书 → 适应症从说明书解析
+    assert generics["manual_url"] == "/manual/vtest"
+    assert generics["indications"] and "乳腺癌" in generics["indications"][0]["indication_short"]
+    assert generics["indications"][0]["dosage_full"].startswith("每次40mg")
+
+
+def test_flatten_keeps_rows_without_indications():
+    """老药线说明书没拿到时，产品行要照常出（适应症留空），不能变成「未查到」。"""
+    from main import flatten_to_rows
+
+    data = {
+        "generic_name": "注射用曲妥珠单抗", "drug_type": "生物药",
+        "fetch_time": "2026-12-14",
+        "products": [{
+            "generic_name": "注射用曲妥珠单抗", "brand_name": "赫赛汀", "manufacturer": "罗氏",
+            "origin_type": "原研", "origin_region": "进口", "dosage_form": "注射剂",
+            "specification": "440mg", "china_approval_date": "", "indications": [],
+        }],
+    }
+    rows = flatten_to_rows(data)
+    assert len(rows) == 1
+    assert rows[0]["generic_name"] == "注射用曲妥珠单抗"
+    assert rows[0]["brand_name"] == "赫赛汀"
+    assert rows[0]["indication_short"] == ""
+    # 能建档就说明中国有批件，获批国家不能空着
+    assert rows[0]["approval_country"] == "中国"
+
+
+def test_vendor_candidates_filter_and_order():
+    """先筛后下：标题不含药名的不要、HTML 不要、官网域名排前面。"""
+    from agent import _vendor_candidates
+
+    prod = {"generic_name": "注射用曲妥珠单抗", "brand_name": "赫赛汀", "manufacturer": "罗氏"}
+    results = [
+        {"url": "https://www.ema.europa.eu/herceptin-epar.pdf", "title": "Herceptin EPAR"},
+        {"url": "https://assets.roche.com/a/zhusheyongqutuozhudankang.pdf",
+         "title": "注射用曲妥珠单抗说明书 - Roche"},
+        {"url": "https://example.com/other.pdf", "title": "无关文档"},
+        {"url": "https://assets.roche.com/b/b.pdf", "title": ""},
+        {"url": "https://assets.roche.com/c/page.html", "title": "注射用曲妥珠单抗"},
+    ]
+    urls = [item["url"] for item in _vendor_candidates(prod, results)]
+    assert "https://example.com/other.pdf" not in urls          # 标题没有药名
+    assert "https://assets.roche.com/c/page.html" not in urls   # 不是 PDF
+    assert urls[0].startswith("https://assets.roche.com/a/")    # 官网域名排最前
+    assert "https://assets.roche.com/b/b.pdf" in urls           # 标题为空时保留
+
+
+def test_vendor_cached_pdf_reuse(monkeypatch, tmp_path):
+    """同一个 URL 存过就读本地，不重复下载。"""
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "MANUAL_DIR", str(tmp_path))
+    url = "https://assets.roche.com/x.pdf"
+    assert agent._cached_vendor_pdf(url) is None
+    rel = agent._save_vendor_manual(url, b"%PDF-1.7 demo")
+    assert rel.startswith("/manual/v")
+    assert agent._cached_vendor_pdf(url) == b"%PDF-1.7 demo"
+
+
+def test_generics_collapse_to_same_as_originator(monkeypatch):
+    """仿制适应症和原研一致 → 只返回一条「和原研药一致」；没有自己说明书不挂链接。"""
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: None)
+    originator = {
+        "generic_name": "注射用曲妥珠单抗", "origin_type": "原研", "brand_name": "赫赛汀",
+        "manufacturer": "罗氏", "manual_url": "/manual/v1",
+        "indications": [
+            {"indication_short": "转移性乳腺癌", "indication_full": "转移性乳腺癌",
+             "approval_country": "中国", "approval_date": ""},
+            {"indication_short": "早期乳腺癌", "indication_full": "早期乳腺癌",
+             "approval_country": "中国", "approval_date": ""},
+        ],
+    }
+    no_manual = {"generic_name": "注射用曲妥珠单抗", "origin_type": "仿制", "brand_name": "安曲妥",
+                 "manufacturer": "齐鲁", "manual_url": "", "indications": []}
+    same = {"generic_name": "注射用曲妥珠单抗", "origin_type": "仿制", "brand_name": "汉曲优",
+            "manufacturer": "复宏汉霖", "manual_url": "/manual/v2",
+            "indications": [dict(ind) for ind in originator["indications"]]}
+    different = {"generic_name": "注射用曲妥珠单抗", "origin_type": "仿制", "brand_name": "少适应症",
+                 "manufacturer": "某家", "manual_url": "/manual/v3",
+                 "indications": [originator["indications"][0]]}
+    products = [originator, no_manual, same, different]
+    agent._enrich_generic_manuals(products)
+
+    assert len(no_manual["indications"]) == 1
+    assert no_manual["indications"][0]["indication_short"] == "和原研药一致"
+    # 没有自己的说明书 → 不挂原研的链接
+    assert no_manual["manual_url"] == ""
+    assert no_manual["data_note"] == ""
+    # 自己有说明书、适应症和原研一样 → 仍只返回一条，链接保留自己的
+    assert len(same["indications"]) == 1
+    assert same["indications"][0]["indication_short"] == "和原研药一致"
+    assert same["manual_url"] == "/manual/v2"
+    # 适应症不一样的（生物类似药减适应症）→ 保留自己的
+    assert len(different["indications"]) == 1
+    assert different["indications"][0]["indication_short"] == "转移性乳腺癌"
+
+
+def test_generics_can_use_cde_manual_link(monkeypatch):
+    """目录集/CDE 有说明书就用它的链接；没有就不挂。"""
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda generic, mfr: {
+        "pdf_rel": "/manual/cde123", "detail_url": "http://x", "local_path": ""})
+    originator = {"generic_name": "某药", "origin_type": "原研", "manual_url": "/manual/v1",
+                  "indications": [{"indication_short": "乳腺癌", "indication_full": "乳腺癌",
+                                   "approval_country": "中国"}]}
+    generic = {"generic_name": "某药", "origin_type": "仿制", "manufacturer": "某厂",
+               "manual_url": "", "indications": []}
+    agent._enrich_generic_manuals([originator, generic])
+    assert generic["manual_url"] == "/manual/cde123"
+    assert generic["indications"][0]["indication_short"] == "和原研药一致"
+
+
+def test_legacy_listing_date_from_catalog_then_web(monkeypatch):
+    """原研上市时间：目录集优先，其次网搜（带备注），都没有就留空。"""
+    import agent
+
+    products = [{"generic_name": "注射用曲妥珠单抗", "origin_type": "原研",
+                 "brand_name": "赫赛汀", "china_approval_date": ""}]
+    monkeypatch.setattr(agent.catalog_source, "lookup", lambda *a, **k: {"approve_date": "2015-03-01"})
+    agent._fill_legacy_listing_date(products)
+    assert products[0]["china_approval_date"] == "不晚于2015年"
+    assert not products[0].get("data_note")
+
+    products[0]["china_approval_date"] = ""
+    monkeypatch.setattr(agent.catalog_source, "lookup", lambda *a, **k: {})
+    monkeypatch.setattr(agent, "_lookup_listing_date", lambda *a, **k: ("2002", "http://x"))
+    agent._fill_legacy_listing_date(products)
+    assert products[0]["china_approval_date"] == "2002"
+    assert products[0]["data_note"] == agent._NOTE_LISTING_APPROX
+
+
+def test_nmpa_alpha_suffix_matches_same_generic():
+    """「注射用奥马珠单抗α」是奥马珠单抗的生物类似药条目，要能算进同一个通用名。"""
+    from nmpa_source import _same_product_name
+
+    assert _same_product_name("注射用奥马珠单抗α", "奥马珠单抗") is True
+    assert _same_product_name("注射用奥马珠单抗", "注射用奥马珠单抗") is True
+    assert _same_product_name("注射用异环磷酰胺", "环磷酰胺") is False
+    assert _same_product_name("注射用曲妥珠单抗", "曲妥珠单抗") is True
+
+
+def test_enrich_official_does_not_touch_nmpa_rows(monkeypatch):
+    """_enrich_official 不能把 NMPA 建档的仿制行改写成原研（奈拉替尼 4 家仿制就是这样消失的）。"""
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境外生产药品", "product_name": "马来酸奈拉替尼片",
+        "brand_name": "贺俪安", "holder": "皮尔法伯", "manufacturer": "皮尔法伯",
+        "dosage_form": "片剂", "specification": "40mg",
+    })
+    monkeypatch.setattr(agent.catalog_source, "lookup", lambda *a, **k: {})
+    products = [
+        {"generic_name": "马来酸奈拉替尼片", "brand_name": "", "manufacturer": "药源生物科技",
+         "origin_type": "仿制", "origin_region": "国产", "_from_nmpa": True, "indications": []},
+        {"generic_name": "马来酸奈拉替尼片", "brand_name": "贺俪安", "manufacturer": "皮尔法伯",
+         "origin_type": "原研", "origin_region": "进口", "nhsa_pdf_url": "http://x", "indications": []},
+    ]
+    agent._enrich_official(products)
+    agent._merge_duplicate_products(products)
+    assert len(products) == 2
+    assert products[0]["manufacturer"] == "药源生物科技"
+    assert products[0]["origin_type"] == "仿制"
+
+
+def test_same_generic_ignores_dosage_form():
+    from agent import _same_generic
+
+    assert _same_generic("奥拉帕利片", "奥拉帕利") is True
+    assert _same_generic("甲苯磺酸尼拉帕利胶囊", "尼拉帕利") is True
+    assert _same_generic("奥拉帕利片", "氟唑帕利胶囊") is False
 
 
 def test_generic_rows_survive_web_dedupe():
@@ -952,7 +1922,9 @@ def test_split_drug_names_batch():
     assert names[0] == "替雷利珠单抗"
     assert names[-1] == "菲诺利单抗"
     assert "瑞拉芙普α注射液" in names
-    assert main.split_drug_names("A，B、C;D\nE") == ["A", "B", "C", "D", "E"]
+    # 各种分隔符都要能切开（单字符会被当成无效药名丢掉，所以用真实药名）
+    assert main.split_drug_names("阿司匹林，布洛芬、对乙酰氨基酚;二甲双胍\n胰岛素") == [
+        "阿司匹林", "布洛芬", "对乙酰氨基酚", "二甲双胍", "胰岛素"]
 
 
 def test_generic_headings_stay_one_row_each():
@@ -1010,6 +1982,250 @@ def test_save_rows_updates_existing_draft_by_full_text():
             assert len(rows) == 1, [r.indication_short for r in rows]
             assert rows[0].indication_short == "原发性免疫球蛋白A肾病"
             assert rows[0].indication_subtype == ""
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name == generic).delete()
+            s.commit()
+
+
+def test_auth_requires_login():
+    from fastapi.testclient import TestClient
+
+    c = TestClient(main.app)
+    assert c.get("/drugs").status_code == 401
+    me = c.get("/auth/me")
+    assert me.status_code == 200
+    assert me.json()["authenticated"] is False
+
+
+def test_admin_can_create_user_and_user_cannot_admin(client):
+    from fastapi.testclient import TestClient
+    from db import SessionLocal
+    from models import AuditLog, User, UserSession
+
+    username = "测试圆圆"
+    password = "pytest-pass-123"
+    with SessionLocal() as s:
+        ids = [u.id for u in s.query(User).filter(User.username == username).all()]
+        if ids:
+            s.query(UserSession).filter(UserSession.user_id.in_(ids)).delete(synchronize_session=False)
+        s.query(User).filter(User.username == username).delete(synchronize_session=False)
+        s.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+        s.commit()
+
+    created = client.post("/admin/users", json={
+        "username": username, "password": password, "role": "user",
+    })
+    assert created.status_code == 200, created.text
+    uid = created.json()["id"]
+    try:
+        c = TestClient(main.app)
+        login = c.post("/auth/login", json={"username": username, "password": password})
+        assert login.status_code == 200, login.text
+        assert login.json()["user"]["role"] == "user"
+        csrf = login.json()["csrf_token"]
+        # 初始密码未改时，业务接口应被拦住
+        assert c.get("/drugs").status_code == 403
+        changed = c.post("/auth/change-password", headers={"X-CSRF-Token": csrf}, json={
+            "old_password": password, "new_password": "pytest-pass-456",
+        })
+        assert changed.status_code == 200, changed.text
+        assert c.get("/drugs").status_code == 200
+        assert c.get("/admin/stats").status_code == 403
+        # 没有 CSRF 头的写请求应被拒绝
+        assert c.post("/drugs", json={"generic_name": "PYTEST_CSRF"}).status_code == 403
+    finally:
+        with SessionLocal() as s:
+            s.query(UserSession).filter(UserSession.user_id == uid).delete(synchronize_session=False)
+            s.query(User).filter(User.id == uid).delete(synchronize_session=False)
+            s.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+            s.commit()
+
+
+def test_admin_stats_and_audit(client):
+    stats = client.get("/admin/stats?days=2")
+    assert stats.status_code == 200, stats.text
+    data = stats.json()
+    assert "today" in data and "daily" in data and "alerts" in data
+    audit = client.get("/admin/audit?limit=5")
+    assert audit.status_code == 200, audit.text
+    assert "items" in audit.json()
+
+
+def test_library_lookup_matches_generic_or_brand():
+    from db import SessionLocal
+    from models import Drug
+
+    generic = "PYTEST_LIB_DRUG"
+    brand = "测试商品名"
+    with SessionLocal() as s:
+        s.query(Drug).filter(Drug.generic_name == generic).delete()
+        s.add(Drug(generic_name=generic, brand_name=brand, status="APPROVED"))
+        s.commit()
+    try:
+        assert main._library_rows_for_query(generic)
+        assert main._library_rows_for_query(brand)
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name == generic).delete()
+            s.commit()
+
+
+def test_existing_drug_update_detects_new_manufacturer_and_indication(monkeypatch):
+    import agent
+    from agent import WebPatchResult
+
+    rows = [{
+        "generic_name": "马来酸奈拉替尼片",
+        "brand_name": "汉奈佳",
+        "manufacturer": "皮尔法伯",
+        "origin_type": "原研",
+        "origin_region": "进口",
+        "china_approval_date": "2020年",
+        "dosage_form": "片剂",
+        "specification": "40mg",
+        "price_market": "",
+        "manual_url": "/manual/vtest",
+        "indication_short": "HER2阳性乳腺癌",
+        "indication_full": "HER2阳性乳腺癌",
+        "approval_country": "中国",
+        "indication_approval_date": "2020-01",
+    }]
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda *a, **k: {
+        "total": 1,
+        "rows": [{
+            "manufacturer": "石药集团", "brand_name": "", "year": 2025,
+            "dosage_form": "片剂", "specification": "40mg", "reg_category": "3类",
+        }],
+    })
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda *a, **k: {"found": False})
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [{"title": "汉奈佳 最新在华获批", "content": "新适应症"}])
+    monkeypatch.setattr(agent, "_call_llm", lambda *a, **k: WebPatchResult(indications=[
+        {"indication_short": "新适应症", "indication_full": "新适应症", "approval_date": "2025-01"},
+    ]))
+    monkeypatch.setattr(agent, "_fill_manual_links", lambda products: None)
+    monkeypatch.setattr(agent, "_enrich_market_price", lambda products: None)
+
+    result = agent.update_existing_drug("马来酸奈拉替尼片", rows)
+    products = result["products"]
+    assert any(p["manufacturer"] == "石药" for p in products)
+    assert any(any(i["indication_short"] == "新适应症" for i in p["indications"])
+               for p in products if p.get("manufacturer") == "皮尔法伯")
+
+
+def test_query_stream_existing_returns_cached_and_done(client, monkeypatch):
+    row = {
+        "id": 999999,
+        "generic_name": "PYTEST_STREAM_DRUG",
+        "brand_name": "测试商品",
+        "manufacturer": "测试厂家",
+        "origin_type": "原研",
+        "origin_region": "进口",
+        "china_approval_date": "2020年",
+        "approval_year": "2020",
+        "dosage_form": "片剂",
+        "specification": "",
+        "indication_short": "测试适应症",
+        "indication_subtype": "",
+        "indication_full": "测试适应症",
+        "approval_country": "中国",
+        "status": "APPROVED",
+    }
+    monkeypatch.setattr(main, "_library_rows_for_query", lambda name: [row])
+    monkeypatch.setattr(main, "update_existing_drug", lambda *a, **k: {"products": []})
+    response = client.get("/query/stream", params={"drug_names": "PYTEST_STREAM_DRUG"})
+    assert response.status_code == 200, response.text
+    assert "event: cached" in response.text
+    assert "event: done" in response.text
+
+
+def test_approve_rows_writes_approved_without_draft(client):
+    from db import SessionLocal
+    from models import Drug
+
+    generic = "PYTEST_NO_DRAFT_DRUG"
+    rows = [{
+        "generic_name": generic, "brand_name": "测试品牌", "manufacturer": "测试厂家",
+        "indication_short": "测试适应症", "indication_full": "测试适应症", "status": "DRAFT",
+    }]
+    try:
+        res = client.post("/drugs/approve-rows", json={"rows": rows})
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["approved"] == 1
+        with SessionLocal() as s:
+            row = s.query(Drug).filter(Drug.generic_name == generic).first()
+            assert row is not None and row.status == "APPROVED"
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name == generic).delete()
+            s.commit()
+
+
+def test_variant_normalized_name_uses_unicode_radical_table():
+    from agent import variant_normalized_name
+
+    assert variant_normalized_name("恩替卡⻙口服溶液") == "恩替卡韦口服溶液"
+    assert variant_normalized_name("恩替卡⻢") == "恩替卡马"
+    assert variant_normalized_name("㬵") == "胶"
+
+
+def test_listing_date_before_approval_year_is_cleared():
+    data = {
+        "generic_name": "PYTEST_DATE_RULE_DRUG",
+        "products": [{
+            "generic_name": "PYTEST_DATE_RULE_DRUG",
+            "origin_type": "原研",
+            "china_approval_date": "2020年",
+            "approval_year": "2024",
+            "indications": [{"indication_short": "测试适应症", "indication_full": "测试适应症"}],
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows
+    assert rows[0]["china_approval_date"] == ""
+    assert "上市时间早于批准年份" in rows[0]["data_note"]
+
+
+def test_manual_supplement_falls_back_to_39(monkeypatch):
+    import agent
+
+    prod = {
+        "generic_name": "测试药", "brand_name": "", "manufacturer": "测试厂家",
+        "china_approval_date": "", "indications": [], "manual_url": "",
+    }
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
+    monkeypatch.setattr(agent.baike_source, "fetch_drug", lambda *a, **k: {
+        "indications": ["肺癌"], "brand_cn": "测试商品", "china_approval_date": "2020-01",
+    })
+    monkeypatch.setattr(agent.ypk39_source, "fetch", lambda *a, **k: {
+        "indications": "肝癌", "usage": "每日一次", "title": "测试商品",
+        "manufacturer": "测试厂家", "manual_url": "/manual/vtest",
+    })
+    agent._supplement_public_sources([prod])
+    assert prod["brand_name"] == "测试商品"
+    assert prod["china_approval_date"] == "2020-01"
+    assert {i["indication_short"] for i in prod["indications"]} == {"肺癌", "肝癌"}
+    assert all(i["dosage_full"] == "每日一次" for i in prod["indications"])
+
+
+def test_create_drug_merges_specs_for_same_indication(client):
+    from db import SessionLocal
+    from models import Drug
+
+    generic = "PYTEST_SPEC_MERGE"
+    base = {
+        "generic_name": generic, "brand_name": "测试", "manufacturer": "测试厂家",
+        "indication_short": "测试适应症", "indication_full": "测试适应症",
+    }
+    try:
+        client.post("/drugs", json={**base, "specification": "5g/瓶"})
+        client.post("/drugs", json={**base, "specification": "10g/瓶"})
+        with SessionLocal() as s:
+            rows = s.query(Drug).filter(Drug.generic_name == generic).all()
+            assert len(rows) == 1
+            assert "5g/瓶" in rows[0].specification and "10g/瓶" in rows[0].specification
     finally:
         with SessionLocal() as s:
             s.query(Drug).filter(Drug.generic_name == generic).delete()

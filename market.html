@@ -232,7 +232,24 @@
   <script>
     const { createApp, ref, onMounted, nextTick } = Vue;
     const { ElMessage } = ElementPlus;
-    const API_BASE = "http://127.0.0.1:8001"; 
+    const API_BASE = "/market-api";
+    let csrfToken = "";
+    const _rawFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+      const opts = { ...init };
+      const method = String(opts.method || "GET").toUpperCase();
+      if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+        opts.headers = new Headers(opts.headers || {});
+        if (csrfToken) opts.headers.set("X-CSRF-Token", csrfToken);
+      }
+      opts.credentials = "same-origin";
+      const res = await _rawFetch(input, opts);
+      if (res.status === 401) {
+        window.location.href = "/login";
+        throw new Error("登录已失效，请重新登录");
+      }
+      return res;
+    };
 
     let tabulatorInstance = null;
 
@@ -353,7 +370,12 @@
           }
         };
 
-        onMounted(() => {
+        onMounted(async () => {
+          const res = await fetch("/auth/me", { credentials: "same-origin" });
+          const data = await res.json();
+          if (!data.authenticated) { window.location.href = "/login"; return; }
+          if (data.user && data.user.must_change_password) { window.location.href = "/change-password"; return; }
+          csrfToken = data.csrf_token || "";
           nextTick(() => { loadMarketData(); });
         });
 

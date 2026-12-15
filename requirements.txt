@@ -19,3 +19,4 @@ tenacity==9.2.1
 json-repair==0.64.2
 certifi==2026.7.22
 markdownify==1.2.3
+websockets==17.4

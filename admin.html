@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>管理后台 · 日志与统计 · YPCX</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; padding: 20px; min-height: 100vh; color: #1e293b;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+            background: linear-gradient(135deg, #e0eafc 0%, #cfdef3 100%);
+        }
+        .container { max-width: 1500px; margin: 0 auto; }
+        .top-nav {
+            display: flex; align-items: center; justify-content: space-between; gap: 16px;
+            padding: 16px 24px; margin-bottom: 18px; border-radius: 16px;
+            background: rgba(255,255,255,0.72); box-shadow: 0 4px 20px rgba(0,0,0,0.05);
+        }
+        .brand { font-size: 21px; font-weight: 800; color: #0b2b4a; }
+        .nav-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+        .nav-right a, .nav-right button.link {
+            color: #2563eb; text-decoration: none; background: none; border: none; cursor: pointer; font-size: 13px;
+        }
+        .who { color: #475569; }
+        .card {
+            padding: 20px 22px; margin-bottom: 18px; border-radius: 16px;
+            background: rgba(255,255,255,0.78); box-shadow: 0 8px 32px rgba(31,38,135,0.07);
+            border: 1px solid rgba(255,255,255,0.8);
+        }
+        h2 { font-size: 17px; margin: 0 0 14px; color: #0f172a; display: flex; align-items: center; gap: 10px; }
+        .muted { color: #64748b; font-size: 12px; font-weight: 400; }
+        .summary { font-size: 14px; line-height: 1.9; color: #334155; }
+        .summary b { color: #1e3a8a; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
+        .metric { padding: 12px 14px; border-radius: 12px; background: rgba(239,246,255,0.75); border: 1px solid #dbeafe; }
+        .metric .label { font-size: 12px; color: #64748b; }
+        .metric .value { font-size: 24px; font-weight: 800; color: #1e3a8a; margin-top: 4px; }
+        .metric.warn .value { color: #b45309; }
+        .metric.danger .value { color: #dc2626; }
+        .alert { padding: 10px 14px; border-radius: 10px; margin-bottom: 8px; font-size: 13px; }
+        .alert.error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        .alert.warning { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
+        .alert.empty { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+        th { color: #64748b; font-weight: 600; background: rgba(248,250,252,0.8); position: sticky; top: 0; }
+        td { word-break: break-word; }
+        .table-wrap { max-height: 430px; overflow: auto; border-radius: 10px; border: 1px solid #e2e8f0; }
+        .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+        input, select {
+            padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff;
+        }
+        button {
+            padding: 8px 13px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;
+            color: #334155; font-size: 13px; cursor: pointer;
+        }
+        button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+        button.small { padding: 4px 9px; font-size: 12px; margin: 2px 4px 2px 0; }
+        button.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+        .status-ok { color: #059669; }
+        .status-error { color: #dc2626; }
+        .tag { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: #eef2ff; color: #4338ca; }
+        .tag.admin { background: #fef3c7; color: #92400e; }
+        .tag.off { background: #f1f5f9; color: #64748b; }
+        details summary { cursor: pointer; color: #2563eb; font-size: 12px; }
+        pre { white-space: pre-wrap; word-break: break-word; background: #f8fafc; padding: 8px; border-radius: 6px; font-size: 11px; max-height: 220px; overflow: auto; }
+        .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+        .footer-note { color: #64748b; font-size: 12px; text-align: center; margin: 8px 0 20px; line-height: 1.8; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <header class="top-nav">
+        <div class="brand">🛠 YPCX 管理后台</div>
+        <div class="nav-right">
+            <span class="who" id="who">加载中…</span>
+            <a href="/">药品库</a>
+            <a href="/change-password.html">修改密码</a>
+            <button class="link" id="logoutBtn" type="button">退出</button>
+        </div>
+    </header>
+
+    <div class="card" id="summaryCard">
+        <h2>今日概览 <span class="muted" id="todayDate"></span></h2>
+        <div class="summary" id="summaryLine">加载中…</div>
+        <div class="cards" id="metricCards"></div>
+        <div style="margin-top:14px" id="alerts"></div>
+    </div>
+
+    <div class="card">
+        <h2>近 7 天趋势</h2>
+        <div class="table-wrap">
+            <table>
+                <thead><tr>
+                    <th>日期</th><th>使用人数</th><th>查询</th><th>修改</th><th>入库</th>
+                    <th>删除</th><th>报错</th><th>API 调用</th><th>费用</th>
+                </tr></thead>
+                <tbody id="dailyBody"><tr><td colspan="9">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>今日用户明细</h2>
+        <div class="table-wrap">
+            <table>
+                <thead><tr>
+                    <th>用户</th><th>角色</th><th>查询</th><th>结果条数</th><th>修改</th>
+                    <th>入库</th><th>报错</th><th>最近活动</th>
+                </tr></thead>
+                <tbody id="userStatsBody"><tr><td colspan="8">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>账号管理 <span class="muted">管理员可建号、停用、重置密码、强制下线</span></h2>
+        <div class="form-row">
+            <input id="newUsername" placeholder="姓名/账号（2-32 位汉字/字母/数字/_.-·）">
+            <select id="newRole">
+                <option value="user">普通员工</option>
+                <option value="admin">管理员</option>
+            </select>
+            <input id="newPassword" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password">
+            <button class="primary" id="createUserBtn" type="button">创建账号</button>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr>
+                    <th>账号（人名）</th><th>角色</th><th>状态</th><th>首次改密</th>
+                    <th>最后登录</th><th>操作</th>
+                </tr></thead>
+                <tbody id="usersBody"><tr><td colspan="6">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>审计日志 <span class="muted">登录、查询、修改、入库、异常/欠费告警</span></h2>
+        <div class="toolbar">
+            <input id="filterDate" type="date" title="日期">
+            <input id="filterUsername" placeholder="用户名">
+            <select id="filterAction">
+                <option value="">全部动作</option>
+                <option value="login">登录</option>
+                <option value="login_failed">登录失败</option>
+                <option value="login_blocked">登录锁定</option>
+                <option value="logout">登出</option>
+                <option value="query">查询</option>
+                <option value="draft_create">新建草稿</option>
+                <option value="draft_update">修改草稿</option>
+                <option value="approve">入库</option>
+                <option value="approve_all">批量入库</option>
+                <option value="drug_update">修改药品</option>
+                <option value="drug_create">新增药品</option>
+                <option value="manual_view">查看说明书</option>
+                <option value="admin_user_create">创建账号</option>
+                <option value="admin_user_update">更新账号</option>
+                <option value="admin_user_reset_password">重置密码</option>
+                <option value="admin_force_logout">强制下线</option>
+                <option value="market_insert">市场数据入库</option>
+                <option value="market_parse">市场解析</option>
+                <option value="api_alert">API 告警</option>
+                <option value="unauthorized">未登录访问</option>
+                <option value="forbidden">越权访问</option>
+                <option value="csrf_failed">CSRF 失败</option>
+                <option value="password_change">修改密码</option>
+            </select>
+            <button class="primary" id="auditSearchBtn" type="button">查询日志</button>
+            <button id="refreshBtn" type="button">刷新全部</button>
+        </div>
+        <div class="table-wrap" id="auditWrap">
+            <table>
+                <thead><tr>
+                    <th>时间</th><th>用户</th><th>角色</th><th>动作</th><th>药品</th>
+                    <th>状态</th><th>条数</th><th>说明</th><th>详情</th>
+                </tr></thead>
+                <tbody id="auditBody"><tr><td colspan="9">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="footer-note" id="systemNote"></div>
+</div>
+
+<script>
+const state = { csrf: "", me: null, users: [] };
+const ACTION_LABELS = {
+    login: "登录", login_failed: "登录失败", login_blocked: "登录锁定", logout: "登出",
+    query: "查询", draft_create: "新建草稿", draft_update: "修改草稿", approve: "入库",
+    approve_all: "批量入库", drug_update: "修改药品", drug_create: "新增药品",
+    manual_view: "查看说明书", admin_user_create: "创建账号", admin_user_update: "更新账号",
+    admin_user_reset_password: "重置密码", admin_force_logout: "强制下线",
+    market_insert: "市场数据入库", market_parse: "市场解析", api_alert: "API 告警",
+    unauthorized: "未登录访问", forbidden: "越权访问", csrf_failed: "CSRF 失败",
+    password_change: "修改密码", password_change_failed: "改密失败",
+    admin_user_update: "更新账号"
+};
+
+function escapeHtml(value) {
+    if (value === null || value === undefined) return "";
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+function roleLabel(role) { return role === "admin" ? "管理员" : "普通员工"; }
+function statusLabel(status) { return status === "ok" ? "成功" : "失败"; }
+function money(value) { return "¥" + Number(value || 0).toFixed(2); }
+
+async function api(url, options = {}) {
+    const opts = { ...options };
+    opts.headers = new Headers(opts.headers || {});
+    const method = String(opts.method || "GET").toUpperCase();
+    if (["POST", "PATCH", "PUT", "DELETE"].includes(method) && state.csrf) {
+        opts.headers.set("X-CSRF-Token", state.csrf);
+    }
+    opts.credentials = "same-origin";
+    const res = await fetch(url, opts);
+    if (res.status === 401) { window.location.href = "/login"; throw new Error("未登录"); }
+    return res;
+}
+
+async function loadMe() {
+    const res = await fetch("/auth/me", { credentials: "same-origin" });
+    const data = await res.json();
+    if (!data.authenticated) { window.location.href = "/login"; return false; }
+    if (data.user.role !== "admin") { window.location.href = "/"; return false; }
+    if (data.user.must_change_password) { window.location.href = "/change-password"; return false; }
+    state.me = data.user;
+    state.csrf = data.csrf_token || "";
+    document.getElementById("who").textContent = `${data.user.username}（管理员）`;
+    return true;
+}
+
+function renderAlertBanner(alerts) {
+    const box = document.getElementById("alerts");
+    if (!alerts || !alerts.length) {
+        box.innerHTML = '<div class="alert empty">暂无异常告警</div>';
+        return;
+    }
+    box.innerHTML = alerts.map(a => `
+        <div class="alert ${a.level === "error" ? "error" : "warning"}">
+            <b>${a.level === "error" ? "严重" : "提示"}</b> · ${escapeHtml(a.time)} · ${escapeHtml(a.message)}
+        </div>`).join("");
+}
+
+function renderStats(stats) {
+    const t = stats.today || {};
+    document.getElementById("todayDate").textContent = stats.date || "";
+    document.getElementById("summaryLine").innerHTML =
+        `<b>${escapeHtml(stats.date)}</b> ｜ 使用 <b>${t.active_users || 0}</b> 人 ｜ ` +
+        `查询 <b>${t.queries || 0}</b> 次（结果 ${t.results || 0} 条） ｜ ` +
+        `修改 <b>${t.modifications || 0}</b> 条 ｜ 入库 <b>${t.approvals || 0}</b> 条 ｜ ` +
+        `删除 <b>${t.deletions || 0}</b> 条 ｜ 报错 <b>${t.errors || 0}</b> 次 ｜ ` +
+        `API 调用 <b>${t.api_calls || 0}</b> 次（LLM ${t.llm_calls || 0} / 搜索 ${t.search_calls || 0}） ｜ ` +
+        `登录失败 <b>${t.login_failed || 0}</b> 次 ｜ 异常调用 <b>${t.unauthorized || 0}</b> 次 ｜ ` +
+        `预估费用 <b>${money(t.cost_cny)}</b>`;
+
+    const metrics = [
+        ["使用人数", t.active_users || 0, ""],
+        ["查询次数", t.queries || 0, ""],
+        ["结果条数", t.results || 0, ""],
+        ["修改条数", t.modifications || 0, ""],
+        ["入库条数", t.approvals || 0, ""],
+        ["报错次数", t.errors || 0, (t.errors || 0) > 0 ? "danger" : ""],
+        ["API 调用", t.api_calls || 0, ""],
+        ["登录失败", t.login_failed || 0, (t.login_failed || 0) > 0 ? "warn" : ""],
+        ["异常调用", t.unauthorized || 0, (t.unauthorized || 0) > 0 ? "warn" : ""],
+        ["预估费用", money(t.cost_cny), ""],
+    ];
+    document.getElementById("metricCards").innerHTML = metrics.map(([label, value, cls]) =>
+        `<div class="metric ${cls}"><div class="label">${label}</div><div class="value">${value}</div></div>`
+    ).join("");
+    renderAlertBanner(stats.alerts || []);
+
+    document.getElementById("dailyBody").innerHTML = (stats.daily || []).map(d => `
+        <tr>
+            <td>${escapeHtml(d.date)}</td><td>${d.active_users || 0}</td><td>${d.queries || 0}</td>
+            <td>${d.modifications || 0}</td><td>${d.approvals || 0}</td><td>${d.deletions || 0}</td>
+            <td>${d.errors || 0}</td><td>${d.api_calls || 0}</td><td>${money(d.cost_cny)}</td>
+        </tr>`).join("") || '<tr><td colspan="9">暂无数据</td></tr>';
+
+    document.getElementById("userStatsBody").innerHTML = (stats.per_user || []).map(u => `
+        <tr>
+            <td>${escapeHtml(u.username)}</td><td>${roleLabel(u.role)}</td><td>${u.queries || 0}</td>
+            <td>${u.results || 0}</td><td>${u.modifications || 0}</td><td>${u.approvals || 0}</td>
+            <td>${u.errors || 0}</td><td>${escapeHtml(u.last_active)}</td>
+        </tr>`).join("") || '<tr><td colspan="8">暂无数据</td></tr>';
+
+    const sys = stats.system || {};
+    document.getElementById("systemNote").textContent =
+        `服务器时间：${sys.server_time || "-"} ｜ 数据库大小：${sys.db_size_mb || 0} MB ｜ ` +
+        `说明书：${sys.manual_count || 0} 份 ｜ 账号：${sys.user_count || 0} 个 ｜ ` +
+        `在线会话：${sys.active_sessions || 0} 个 ｜ 日志默认保留 180 天`;
+}
+
+function renderUsers(users) {
+    state.users = users || [];
+    document.getElementById("usersBody").innerHTML = state.users.map(u => {
+        const active = u.is_active;
+        return `<tr>
+            <td>${escapeHtml(u.username)}</td>
+            <td><span class="tag ${u.role === "admin" ? "admin" : ""}">${roleLabel(u.role)}</span></td>
+            <td>${active ? "启用" : '<span class="tag off">已停用</span>'}</td>
+            <td>${u.must_change_password ? "是" : "否"}</td>
+            <td>${escapeHtml(u.last_login_at || "")}</td>
+            <td>
+                <button class="small" onclick="changeRole(${u.id}, '${u.role === "admin" ? "user" : "admin"}')">${u.role === "admin" ? "降为员工" : "设为管理员"}</button>
+                <button class="small" onclick="toggleUser(${u.id}, ${active ? "false" : "true"})">${active ? "停用" : "启用"}</button>
+                <button class="small" onclick="resetPassword(${u.id}, '${escapeHtml(u.username)}')">重置密码</button>
+                <button class="small danger" onclick="forceLogout(${u.id}, '${escapeHtml(u.username)}')">强制下线</button>
+            </td>
+        </tr>`;
+    }).join("") || '<tr><td colspan="6">暂无账号</td></tr>';
+}
+
+function renderAudit(items) {
+    document.getElementById("auditBody").innerHTML = (items || []).map(item => {
+        const detailParts = [];
+        if (item.before) detailParts.push("修改前：\n" + JSON.stringify(item.before, null, 2));
+        if (item.after) detailParts.push("修改后：\n" + JSON.stringify(item.after, null, 2));
+        if (item.extra) detailParts.push("附加信息：\n" + JSON.stringify(item.extra, null, 2));
+        const details = detailParts.length
+            ? `<details><summary>查看</summary><pre>${escapeHtml(detailParts.join("\n\n"))}</pre></details>`
+            : "";
+        return `<tr>
+            <td>${escapeHtml(item.created_at)}</td>
+            <td>${escapeHtml(item.username || "（未登录）")}</td>
+            <td>${roleLabel(item.role)}</td>
+            <td>${escapeHtml(ACTION_LABELS[item.action] || item.action)}</td>
+            <td>${escapeHtml(item.drug_name || "")}</td>
+            <td class="${item.status === "ok" ? "status-ok" : "status-error"}">${statusLabel(item.status)}</td>
+            <td>${item.row_count || 0}</td>
+            <td>${escapeHtml(item.message || "")}</td>
+            <td>${details}</td>
+        </tr>`;
+    }).join("") || '<tr><td colspan="9">暂无日志</td></tr>';
+}
+
+async function loadStats() {
+    const res = await api("/admin/stats?days=7");
+    if (!res.ok) throw new Error("加载统计失败");
+    renderStats(await res.json());
+}
+async function loadUsers() {
+    const res = await api("/admin/users");
+    if (!res.ok) throw new Error("加载账号失败");
+    renderUsers(await res.json());
+}
+async function loadAudit() {
+    const params = new URLSearchParams();
+    const date = document.getElementById("filterDate").value;
+    const username = document.getElementById("filterUsername").value.trim();
+    const action = document.getElementById("filterAction").value;
+    if (date) params.set("date", date);
+    if (username) params.set("username", username);
+    if (action) params.set("action", action);
+    params.set("limit", "200");
+    const res = await api("/admin/audit?" + params.toString());
+    if (!res.ok) throw new Error("加载日志失败");
+    renderAudit((await res.json()).items || []);
+}
+async function loadAll() {
+    try {
+        await Promise.all([loadStats(), loadUsers(), loadAudit()]);
+    } catch (e) {
+        console.error(e);
+        alert(e.message || "加载失败");
+    }
+}
+
+async function createUser() {
+    const username = document.getElementById("newUsername").value.trim();
+    const role = document.getElementById("newRole").value;
+    const password = document.getElementById("newPassword").value;
+    if (!username || !password) { alert("请填写账号和初始密码"); return; }
+    const res = await api("/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, role, password }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "创建失败"); return; }
+    document.getElementById("newUsername").value = "";
+    document.getElementById("newPassword").value = "";
+    await loadUsers();
+    await loadAudit();
+}
+async function changeRole(id, role) {
+    const res = await api(`/admin/users/${id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "修改失败"); return; }
+    await loadUsers(); await loadAudit();
+}
+async function toggleUser(id, is_active) {
+    const res = await api(`/admin/users/${id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ is_active }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "修改失败"); return; }
+    await loadUsers(); await loadAudit();
+}
+async function resetPassword(id, username) {
+    const pwd = prompt(`为 ${username} 设置新的初始密码（至少 8 位）`);
+    if (!pwd) return;
+    const res = await api(`/admin/users/${id}/reset-password`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_password: pwd }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "重置失败"); return; }
+    alert("密码已重置，用户下次登录需修改密码");
+    await loadUsers(); await loadAudit();
+}
+async function forceLogout(id, username) {
+    if (!confirm(`强制 ${username} 下线？`)) return;
+    const res = await api(`/admin/users/${id}/logout`, { method: "POST" });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "操作失败"); return; }
+    await loadAudit();
+}
+async function logout() {
+    try { await api("/auth/logout", { method: "POST" }); } catch (e) { /* ignore */ }
+    window.location.href = "/login";
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+    if (!await loadMe()) return;
+    document.getElementById("filterDate").value = new Date().toISOString().slice(0, 10);
+    document.getElementById("createUserBtn").addEventListener("click", createUser);
+    document.getElementById("auditSearchBtn").addEventListener("click", loadAudit);
+    document.getElementById("refreshBtn").addEventListener("click", loadAll);
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+    await loadAll();
+});
+</script>
+</body>
+</html>
