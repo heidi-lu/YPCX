@@ -20,6 +20,13 @@ import cde_source as C
 
 logger = logging.getLogger(__name__)
 
+
+class NmpaRows(list):
+    """结果行；total 是 NMPA 页面显示的批准文号/记录总数（不是当前页条数）。"""
+
+    total = 0
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(BASE_DIR, "snapshots", "nmpa")
 SEARCH_URL = "https://datasearch.nmpa.gov.cn/datasearch/search-result.html"
@@ -190,7 +197,17 @@ def _open_and_search(browser, drug_name: str, scope: str) -> list[dict] | None:
             "manufacturer": cells[3] if len(cells) > 3 else "",
             "code": cells[4] if len(cells) > 4 else "",
         })
-    return out
+    page_total = len(out)
+    try:
+        page_text = str(browser.js("document.body.innerText") or "")
+        match = re.search(r"共\s*(\d+)\s*条", page_text)
+        if match:
+            page_total = int(match.group(1))
+    except Exception:  # noqa: BLE001
+        pass
+    result = NmpaRows(out)
+    result.total = page_total
+    return result
 
 
 def _read_detail(browser, reg_no: str) -> dict:
@@ -277,6 +294,7 @@ def lookup(drug_name: str) -> dict | None:
             result = {
                 "found": True,
                 "scope": scope,
+                "search_total": int(getattr(rows, "total", 0) or 0),
                 "reg_no": match["reg_no"],
                 "product_name": match["product_name"],
                 "brand_name": _detail_get(detail, "商品名（中文）", "商品名"),
@@ -344,7 +362,7 @@ def _group_by_manufacturer(rows: list[dict]) -> list[dict]:
     return list(best.values())
 
 
-def list_domestic(drug_name: str, max_details: int = 5) -> dict:
+def list_domestic(drug_name: str, max_details: int = 5, skip_if_over: int | None = None) -> dict:
     """「境内生产药品」里该通用名的全部批件，返回 {"total": 企业数, "rows": [详情]}。
 
     只搜一次，先按生产单位去重拿到**企业总数**（用于「共计 N 家」提示），
@@ -353,7 +371,10 @@ def list_domestic(drug_name: str, max_details: int = 5) -> dict:
     name = str(drug_name or "").strip()
     if not name:
         return {"total": 0, "rows": []}
-    cache_path = _cache_path(f"domestic2::{name}::{max_details}")
+    cache_path = _cache_path(
+        f"domestic2::{name}::{max_details}"
+        + (f"::skip{skip_if_over}" if skip_if_over is not None else "")
+    )
     cached = _read_cache(cache_path)
     if cached:
         return cached
@@ -372,6 +393,13 @@ def list_domestic(drug_name: str, max_details: int = 5) -> dict:
             logger.warning("🏛️ [NMPA] %s 境内结果为空，第 %d 次重试", name, attempt + 1)
         if not rows:
             return {"total": 0, "rows": []}
+        page_total = int(getattr(rows, "total", 0) or len(rows))
+        if skip_if_over is not None and page_total > skip_if_over:
+            logger.info("🏛️ [NMPA] %s 境内共 %d 条，超过 %d，按规则跳过境内列表",
+                        name, page_total, skip_if_over)
+            result = {"total": page_total, "rows": [], "search_total": page_total}
+            _write_cache(cache_path, result)
+            return result
         core = _core(name)
         same = [r for r in rows if _same_product_name(r.get("product_name", ""), name)]
         grouped = _group_by_manufacturer(same or rows)
@@ -406,7 +434,10 @@ def list_domestic(drug_name: str, max_details: int = 5) -> dict:
                 break
     except Exception as exc:  # noqa: BLE001
         logger.warning("🏛️ [NMPA] 境内批件查询失败 %s: %s", name, exc)
-    result = {"total": total, "rows": out}
+    result = {
+        "total": total, "rows": out,
+        "search_total": int(getattr(rows, "total", 0) or len(rows)) if rows else 0,
+    }
     if out:
         _write_cache(cache_path, result)
     return result

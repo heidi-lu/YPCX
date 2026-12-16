@@ -1680,6 +1680,28 @@ def test_manual_pdf_indications_and_dosage():
     assert "乳腺癌" in extract_dosage_from_manual_pdf(pdf) or extract_dosage_from_manual_pdf(pdf)
 
 
+def test_manual_pdf_handles_underlined_titles_without_colon():
+    """CDE 说明书常把病名单独一行、不加冒号；不能把下面的管理说明也塞进适应症。"""
+    from indication_regex import extract_indications_from_manual_pdf
+
+    pdf = _make_manual_pdf(
+        "【适应症】\n"
+        "HIV-1 感染\n"
+        "富马酸替诺福韦二吡呋酯适用于与其他抗逆转录病毒药物联用，治疗成人HIV-1感染。\n"
+        "使用富马酸替诺福韦二吡呋酯开始治疗HIV-1感染时，应考虑以下几点：\n"
+        "富马酸替诺福韦二吡呋酯不应与含有替诺福韦的固定剂量复方制剂联用，包括：\n"
+        "依非韦伦/恩曲他滨/富马酸替诺福韦二吡呋酯；\n"
+        "慢性乙型肝炎\n"
+        "富马酸替诺福韦二吡呋酯适用于治疗慢性乙肝成人和≥12岁的儿童患者。\n"
+        "在开始使用富马酸替诺福韦二吡呋酯治疗HBV感染时，应考虑到以下要点：\n"
+    )
+    indications = extract_indications_from_manual_pdf(pdf)
+    assert len(indications) == 2
+    assert [i["indication_short"] for i in indications] == ["HIV-1感染", "慢性乙型肝炎"]
+    assert all("应考虑" not in i["indication_full"] for i in indications)
+    assert "与其他抗逆转录病毒药物联用" in indications[0]["indication_full"]
+
+
 def test_legacy_drug_builds_from_nmpa_then_manual(monkeypatch):
     """老药线：NMPA 建档（原研 + 境内厂家）→ 官网说明书解析适应症 → 其余留空。"""
     import agent
@@ -2214,7 +2236,7 @@ def test_variant_normalized_name_uses_unicode_radical_table():
     assert variant_normalized_name("㬵") == "胶"
 
 
-def test_manual_supplement_falls_back_to_39(monkeypatch):
+def test_manual_supplement_ignores_baike_and_39_indications(monkeypatch):
     import agent
 
     prod = {
@@ -2233,7 +2255,26 @@ def test_manual_supplement_falls_back_to_39(monkeypatch):
     agent._supplement_public_sources([prod])
     assert prod["brand_name"] == "测试商品"
     assert prod["china_approval_date"] == "2020-01"
-    assert {i["indication_short"] for i in prod["indications"]} == {"肺癌", "肝癌"}
+    assert prod["indications"] == []
+    assert prod["manual_url"] == "/manual/vtest"
+
+
+def test_manual_supplement_accepts_dxy_indications(monkeypatch):
+    import agent
+
+    prod = {
+        "generic_name": "测试药", "brand_name": "", "manufacturer": "测试厂家",
+        "china_approval_date": "", "indications": [], "manual_url": "",
+    }
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: {"url": "https://dxy.example/1"})
+    monkeypatch.setattr(agent.dxy_source, "fetch", lambda *a, **k: {
+        "indications": "艾滋病；乙型肝炎", "usage": "每日一次",
+    })
+    monkeypatch.setattr(agent.baike_source, "fetch_drug", lambda *a, **k: {})
+    monkeypatch.setattr(agent.ypk39_source, "fetch", lambda *a, **k: None)
+    agent._supplement_public_sources([prod])
+    assert {i["indication_short"] for i in prod["indications"]} == {"艾滋病", "乙型肝炎"}
     assert all(i["dosage_full"] == "每日一次" for i in prod["indications"])
 
 
@@ -2317,6 +2358,17 @@ def test_nmpa_origin_preliminary_only_fills_blank(monkeypatch):
     assert products[0]["origin_type"] == "原研"
     assert products[1]["origin_type"] == "仿制"
     assert products[2]["origin_type"] == "仿制"
+
+
+def test_nmpa_origin_does_not_use_domestic_earliest(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境内生产药品", "holder": "境内厂",
+    })
+    products = [{"manufacturer": "境内厂", "origin_type": ""}]
+    agent._apply_nmpa_origin_preliminary(products, "某药")
+    assert products[0]["origin_type"] == ""
 
 
 def test_flatten_rejects_english_usage_and_contaminated_fields():

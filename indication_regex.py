@@ -628,8 +628,13 @@ def _manual_section(text: str, labels) -> str:
 
 
 _MANUAL_TITLE_RE = re.compile(r"^([\u4e00-\u9fa5A-Za-z0-9（）()、·\-]{2,20})[：:]$")
+_MANUAL_BARE_TITLE_RE = re.compile(r"^[\u4e00-\u9fa5A-Za-z0-9（）()、·\-+≥<>＜＞\s]{2,30}$")
 _MANUAL_TITLE_ANCHORS = ("本品", "适用", "用于", "联合")
 _MANUAL_BULLETS = ("●", "•", "·", "▪", "-")
+_MANUAL_MANAGE_RE = re.compile(
+    r"(?:使用|在开始使用|开始使用|服用).{0,80}?(?:时|前)?[，,]?\s*(?:应|需|要)?\s*(?:考虑|注意)"
+    r"|(?:以下|如下)(?:几点|要点|注意事项)"
+)
 _MANUAL_NOISE_RE = re.compile(
     r"^(?:第?\s*\d+\s*页?\s*/?\s*共?\s*\d*\s*页?|\d+\s*/\s*\d+|核准日期|修改日期|"
     r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日.*)$"
@@ -639,12 +644,20 @@ _MANUAL_NOISE_RE = re.compile(
 def _is_manual_title(line: str) -> bool:
     """「转移性乳腺癌：」这种独占一行的病名标题（不能是「本品适用于…：」）。"""
     match = _MANUAL_TITLE_RE.match(line)
-    if not match:
+    if match:
+        text = match.group(1)
+        if any(anchor in text for anchor in _MANUAL_TITLE_ANCHORS):
+            return False
+        return not re.search(r"[。；]", text)
+    # 有些说明书标题不带冒号，只是独占一行的病名（如「HIV-1 感染」「慢性乙型肝炎」）。
+    text = str(line or "").strip()
+    if not text or not _MANUAL_BARE_TITLE_RE.fullmatch(text):
         return False
-    text = match.group(1)
+    if re.search(r"[。；;：:，,]", text):
+        return False
     if any(anchor in text for anchor in _MANUAL_TITLE_ANCHORS):
         return False
-    return not re.search(r"[。；]", text)
+    return bool(_looks_like_disease_name(re.sub(r"\s+", "", text)))
 
 
 def _legacy_manual_split(block: str) -> list[dict]:
@@ -684,7 +697,10 @@ def extract_indications_from_manual_pdf(pdf_bytes: bytes) -> list[dict]:
         if not line or _MANUAL_NOISE_RE.match(line):
             continue
         if _is_manual_title(line):
-            items.append({"title": line.rstrip("：:"), "lead": "", "bullets": []})
+            items.append({
+                "title": re.sub(r"\s+", "", line.rstrip("：:")),
+                "lead": "", "bullets": [],
+            })
             target = {"item": items[-1], "bullet": None}
             continue
         if items and line in _MANUAL_BULLETS:
@@ -710,6 +726,9 @@ def extract_indications_from_manual_pdf(pdf_bytes: bytes) -> list[dict]:
         title = str(item["title"] or "").strip()
         lead = str(item["lead"] or "").strip()
         bullets = [b.strip() for b in item["bullets"] if b.strip()]
+        if _MANUAL_MANAGE_RE.search(lead):
+            lead = _MANUAL_MANAGE_RE.split(lead, maxsplit=1)[0].strip()
+            bullets = []
         texts = bullets if bullets else ([lead] if lead else [])
         for text in texts:
             if not (_is_indication_piece(text) or _looks_like_disease_name(title)):
