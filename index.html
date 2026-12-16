@@ -538,7 +538,7 @@
                     { title: "操作", field: "id", width: 200, formatter: opFormatter },
                 ];
 
-                const statusLabel = (s) => ({ running: "进行中", success: "完成", error: "失败", cached: "缓存命中", empty: "未查到" }[s] || s);
+                const statusLabel = (s) => ({ running: "进行中", queued: "等待查询", success: "完成", error: "失败", cached: "缓存命中", empty: "未查到" }[s] || s);
                 const progressStatusOf = (s) => (s === "success" ? "success" : s === "error" ? "exception" : s === "empty" ? "warning" : "");
                 const rowKey = (d) => `${d.generic_name || ""}|${d.brand_name || ""}|${d.manufacturer || ""}|${d.dosage_form || ""}|${d.specification || ""}|${d.indication_short || ""}|${d.indication_subtype || ""}|${d.indication_full || ""}`;
 
@@ -708,7 +708,8 @@
 
                     eventSource.addEventListener("progress", (e) => {
                         const res = JSON.parse(e.data);
-                        upsertProgress(res.drug, { percent: res.percent, stage: res.stage, status: "running" });
+                        const waiting = String(res.stage || "").includes("等待");
+                        upsertProgress(res.drug, { percent: res.percent, stage: res.stage, status: waiting ? "queued" : "running" });
                     });
 
                     eventSource.addEventListener("biz_error", (e) => {

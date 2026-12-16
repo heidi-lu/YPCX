@@ -277,7 +277,7 @@ copy .env.example .env
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试：`ruff` 全过，`pytest` 151 个测试全过。
+当前测试：`ruff` 全过，`pytest` 152 个测试全过。
 
 CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行 ruff + pytest。
 

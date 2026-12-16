@@ -2071,6 +2071,25 @@ def test_library_lookup_matches_generic_or_brand():
             s.commit()
 
 
+def test_library_lookup_core_prefix_returns_multiple_dosage_forms():
+    from db import SessionLocal
+    from models import Drug
+
+    names = ["测试核心药软胶囊", "测试核心药氯化钠注射液"]
+    with SessionLocal() as s:
+        s.query(Drug).filter(Drug.generic_name.in_(names)).delete(synchronize_session=False)
+        for name in names:
+            s.add(Drug(generic_name=name, brand_name="", manufacturer="测试厂家", status="APPROVED"))
+        s.commit()
+    try:
+        rows = main._library_rows_for_query("测试核心药")
+        assert {r["generic_name"] for r in rows} == set(names)
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name.in_(names)).delete(synchronize_session=False)
+            s.commit()
+
+
 def test_existing_drug_update_detects_new_manufacturer_and_indication(monkeypatch):
     import agent
     from agent import WebPatchResult

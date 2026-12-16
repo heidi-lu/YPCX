@@ -1154,19 +1154,44 @@ def _known_indications(name: str) -> list[dict]:
         return []
 
 
+_DRUG_FORM_PREFIX_RE = re.compile(r"^(?:注射用|注射剂|冻干|重组)+")
+
+
+def _drug_name_core(value: str) -> str:
+    """去掉剂型前后缀和 α 后缀后的核心名；不做通用名↔商品名互转。"""
+    text = re.sub(r"\s+", "", variant_normalized_name(value))
+    core = _DRUG_FORM_PREFIX_RE.sub("", text)
+    core = _FORM_WORD_RE.sub("", core)
+    core = re.sub(r"[αβγδ]$", "", core)
+    return core or text
+
+
 def _library_rows_for_query(name: str) -> list[dict]:
-    """按用户输入的原名查 APPROVED：通用名或商品名，只做编码层归一，不互转。"""
-    key = re.sub(r"\s+", "", variant_normalized_name(name))
-    if not key:
+    """在库匹配：输入通用名核心（支持前缀）或商品名；不做通用名/商品名互转。"""
+    raw = re.sub(r"\s+", "", variant_normalized_name(name))
+    if not raw:
         return []
+    core = _drug_name_core(raw)
+    input_has_form = core != raw
     try:
         with SessionLocal() as s:
             rows = s.query(Drug).filter(Drug.status == "APPROVED").all()
-            matched = [
-                r for r in rows
-                if re.sub(r"\s+", "", variant_normalized_name(r.generic_name)) == key
-                or re.sub(r"\s+", "", variant_normalized_name(r.brand_name)) == key
-            ]
+            matched = []
+            for row in rows:
+                brand = re.sub(r"\s+", "", variant_normalized_name(row.brand_name))
+                generic = re.sub(r"\s+", "", variant_normalized_name(row.generic_name))
+                generic_core = _drug_name_core(generic)
+                brand_hit = bool(raw and brand and raw == brand)
+                if input_has_form:
+                    generic_hit = core == generic_core
+                else:
+                    generic_hit = bool(
+                        generic_core
+                        and len(core) >= 2
+                        and (generic_core == core or generic_core.startswith(core))
+                    )
+                if brand_hit or generic_hit:
+                    matched.append(row)
             return [_drug_to_dict(r) for r in matched]
     except Exception as e:
         logger.warning(f"读取在库药品失败 {name}: {e}")
@@ -1254,10 +1279,8 @@ async def query_stream(request: Request, drug_names: str, current_user=Depends(r
         asyncio.run_coroutine_threadsafe(queue.put({"type":"progress","drug":drug,"percent":percent,"stage":stage}), loop)
     
     async def process_drug(name):
-        progress_cb(name, 0, "排队中")
-        async with _GLOBAL_QUERY_SEM:
-            async with semaphore:
-                return await _process_one(name)
+        async with semaphore:
+            return await _process_one(name)
 
     async def _process_one(name):
         try:
@@ -1362,17 +1385,25 @@ async def query_stream(request: Request, drug_names: str, current_user=Depends(r
             await queue.put({"type":"biz_error","drug":name,"error":message})
 
     async def event_stream():
-        tasks = [asyncio.create_task(process_drug(n)) for n in names]
-        try:
-            while tasks:
-                done, pending = await asyncio.wait(tasks, timeout=1.0)
-                tasks = list(pending)
-                while not queue.empty(): 
-                    msg = await queue.get()
-                    yield f"event: {msg['type']}\ndata: {json.dumps(msg, ensure_ascii=False, default=str)}\n\n"
-        finally:
-            for t in tasks: t.cancel()
-            yield "event: close\ndata: {}\n\n"
+        # 按提交时间先来后到：整批拿全局队列，批内仍按 QUERY_CONCURRENCY 并发
+        for n in names:
+            msg = {"type": "progress", "drug": n, "percent": 0, "stage": "等待查询"}
+            yield f"event: progress\ndata: {json.dumps(msg, ensure_ascii=False, default=str)}\n\n"
+        async with _GLOBAL_QUERY_SEM:
+            for n in names:
+                msg = {"type": "progress", "drug": n, "percent": 1, "stage": "开始查询"}
+                yield f"event: progress\ndata: {json.dumps(msg, ensure_ascii=False, default=str)}\n\n"
+            tasks = [asyncio.create_task(process_drug(n)) for n in names]
+            try:
+                while tasks:
+                    done, pending = await asyncio.wait(tasks, timeout=1.0)
+                    tasks = list(pending)
+                    while not queue.empty(): 
+                        msg = await queue.get()
+                        yield f"event: {msg['type']}\ndata: {json.dumps(msg, ensure_ascii=False, default=str)}\n\n"
+            finally:
+                for t in tasks: t.cancel()
+        yield "event: close\ndata: {}\n\n"
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 @app.get("/manual/{acceptid}")
