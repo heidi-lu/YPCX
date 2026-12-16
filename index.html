@@ -291,7 +291,6 @@
                 <el-form-item label="适应症分型"><el-input v-model="editForm.indication_subtype" placeholder="细分，如 非小细胞肺癌 / 术前"></el-input></el-form-item>
                 <el-form-item label="适应症全称"><el-input type="textarea" v-model="editForm.indication_full" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="药品上市时间"><el-input v-model="editForm.china_approval_date" disabled></el-input></el-form-item>
-                <el-form-item label="批准药品上市年份"><el-input v-model="editForm.approval_year" disabled></el-input></el-form-item>
                 <el-form-item label="适应症获批时间"><el-input v-model="editForm.indication_approval_date" placeholder="YYYY-MM"></el-input></el-form-item>
                 <el-form-item label="药品进医保时间"><el-input v-model="editForm.drug_insurance_date" disabled></el-input></el-form-item>
                 <el-form-item label="适应症进医保时间"><el-input v-model="editForm.insurance_status_text" disabled></el-input></el-form-item>
@@ -362,15 +361,6 @@
             }
             if (note) return `<span class="data-note" title="${escapeHtml(note)}">${escapeHtml(note)}</span>`;
             return "";
-        }
-
-        function approvalYearFormatter(cell) {
-            const raw = String(cell.getValue() || "").trim();
-            if (!raw) return "";
-            const m = raw.match(/(19|20)\d{2}/);
-            if (!m) return escapeHtml(raw);
-            const year = parseInt(m[0], 10);
-            return year < 2010 ? `不晚于${year}年` : `${year}年`;
         }
 
         // 适应症全称：「参考原研 / 参考其他仿制药」标注跟在正文后面
@@ -513,7 +503,6 @@
                     { title: "适应症分型", field: "indication_subtype", width: 170 },
                     { title: "获批国家", field: "approval_country", width: 90 },
                     { title: "药品上市时间", field: "china_approval_date", width: 180, formatter: approvalDateNoteFormatter },
-                    { title: "批准药品上市年份", field: "approval_year", width: 140, formatter: approvalYearFormatter },
                     { title: "适应症全称", field: "indication_full", width: 250, formatter: indicationFullFormatter },
                     { title: "适应症获批时间", field: "indication_approval_date", width: 150, formatter: approvalDateFormatter },
                     { title: "药品进医保时间", field: "drug_insurance_date", width: 130 },

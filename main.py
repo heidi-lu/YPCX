@@ -943,11 +943,6 @@ def _merge_spec_rows(rows: list[dict]) -> list[dict]:
                 parts.append(spec)
         if parts:
             base["specification"] = "；".join(parts)
-        old_year = _year_of_text(base.get("approval_year"))
-        new_year = _year_of_text(row.get("approval_year"))
-        years = [y for y in (old_year, new_year) if y]
-        if years:
-            base["approval_year"] = str(min(years))
     return [merged[k] for k in order]
 
 
@@ -1036,7 +1031,6 @@ def flatten_to_rows(data: dict) -> list:
             "brand_name": product.get("brand_name", ""), "manufacturer": product.get("manufacturer", ""),
             "origin_type": product.get("origin_type", ""), 
             "china_approval_date": product.get("china_approval_date", ""),
-            "approval_year": product.get("approval_year", ""),
             "specification": product.get("specification", ""), "packaging_spec": product.get("packaging_spec", ""),
             "dosage_form": product.get("dosage_form", ""),
             "price_market": product.get("price_market", ""),
@@ -1082,20 +1076,10 @@ def flatten_to_rows(data: dict) -> list:
             )
             ind_approval_source = str(ind.get("approval_source") or "") if ind_approval else ""
             row_listing = base.get("china_approval_date", "")
-            approval_year = _year_of_text(base.get("approval_year", ""))
             listing_year = _year_of_text(row_listing)
             ins_year = _year_of_text(ind_ins_status)
             notes = str(base.get("data_note") or "").strip()
-            old_drug = bool(
-                approval_year and (
-                    approval_year < 2010
-                    or (ins_year and ins_year < approval_year)
-                )
-            )
-            if not old_drug and approval_year and listing_year:
-                if re.match(r"^\s*(19|20)\d{2}", str(row_listing)) and listing_year < approval_year:
-                    row_listing = ""
-                    notes = "；".join(x for x in (notes, "上市时间早于批准年份，已留空") if x)
+            old_drug = bool(listing_year and listing_year < 2010)
             if country == "中国" and product.get("origin_type") == "原研" and ins_year and ind_approval:
                 if _year_of_text(ind_approval) >= ins_year:
                     ind_approval = ""
@@ -1481,11 +1465,6 @@ def create_drug(payload: dict, request: Request, db: Session = Depends(get_db), 
                     parts.append(spec)
             if parts:
                 data["specification"] = "；".join(parts)
-            old_year = _year_of_text(row.approval_year)
-            new_year = _year_of_text(data.get("approval_year"))
-            years = [y for y in (old_year, new_year) if y]
-            if years:
-                data["approval_year"] = str(min(years))
     before = _drug_to_dict(row) if row else None
     if row:
         for key, value in data.items():

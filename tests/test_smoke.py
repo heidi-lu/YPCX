@@ -2141,7 +2141,6 @@ def test_query_stream_existing_returns_cached_and_done(client, monkeypatch):
         "origin_type": "原研",
         "origin_region": "进口",
         "china_approval_date": "2020年",
-        "approval_year": "2020",
         "dosage_form": "片剂",
         "specification": "",
         "indication_short": "测试适应症",
@@ -2187,23 +2186,6 @@ def test_variant_normalized_name_uses_unicode_radical_table():
     assert variant_normalized_name("恩替卡⻙口服溶液") == "恩替卡韦口服溶液"
     assert variant_normalized_name("恩替卡⻢") == "恩替卡马"
     assert variant_normalized_name("㬵") == "胶"
-
-
-def test_listing_date_before_approval_year_is_cleared():
-    data = {
-        "generic_name": "PYTEST_DATE_RULE_DRUG",
-        "products": [{
-            "generic_name": "PYTEST_DATE_RULE_DRUG",
-            "origin_type": "原研",
-            "china_approval_date": "2020年",
-            "approval_year": "2024",
-            "indications": [{"indication_short": "测试适应症", "indication_full": "测试适应症"}],
-        }],
-    }
-    rows = main.flatten_to_rows(data)
-    assert rows
-    assert rows[0]["china_approval_date"] == ""
-    assert "上市时间早于批准年份" in rows[0]["data_note"]
 
 
 def test_manual_supplement_falls_back_to_39(monkeypatch):

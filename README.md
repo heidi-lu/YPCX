@@ -94,10 +94,9 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
 
 ### 日期与价格规则
 
-- 药品上市时间不能早于“批准药品上市年份”
 - 原研：适应症获批时间应早于该适应症进医保年份
 - 仿制：上市时间不应晚于该行适应症进医保年份
-- 老药（2010 年前或进医保年份早于批准年份）不套用这条规则
+- 老药（药品上市时间在 2010 年前）不套用这条规则
 - 违反规则时该日期留空并写备注
 - 价格按“规格 + 厂家”展示，格式如 `（5g/瓶：70元，10g/瓶：140元）`
 
@@ -123,7 +122,6 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
 | 适应症 | `indication_subtype` | 分型，用于实体对齐 |
 | 适应症 | `indication_full` | 申报原文全称，保留编号与限定条件 |
 | 时间线 | `china_approval_date` | 药品上市时间 |
-| 时间线 | `approval_year` | 批准药品上市年份 |
 | 时间线 | `indication_approval_date` / `indication_approval_source` | 该条适应症获批时间 + 来源链接 |
 | 时间线 | `drug_insurance_date` / `insurance_status_text` | 药品进医保时间 / 该适应症进·出医保年份 |
 | 用法 | `dosage` / `dosage_single` / `frequency` / `route` / `duration` | 原文 + 拆出的单次剂量、频次、途径、疗程 |
@@ -277,7 +275,7 @@ copy .env.example .env
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试：`ruff` 全过，`pytest` 152 个测试全过。
+当前测试：`ruff` 全过，`pytest` 151 个测试全过。
 
 CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行 ruff + pytest。
 

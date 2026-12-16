@@ -45,11 +45,15 @@ def init_db():
             logger.error("[DB] 严重警告：'drugs' 表未能成功创建！请检查 models.py 的 Base 导入是否正确。")
         else:
             cols = [c['name'] for c in inspector.get_columns('drugs')]
+            if "approval_year" in cols:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE drugs DROP COLUMN approval_year"))
+                cols = [c for c in cols if c != "approval_year"]
+                logger.info("[DB] 已删除废弃字段 approval_year")
             for _col, _ddl in (
                 ("insurance_status_text", "ALTER TABLE drugs ADD COLUMN insurance_status_text VARCHAR(200) DEFAULT ''"),
                 ("price_insurance", "ALTER TABLE drugs ADD COLUMN price_insurance VARCHAR(200) DEFAULT ''"),
                 ("origin_region", "ALTER TABLE drugs ADD COLUMN origin_region VARCHAR(10) DEFAULT ''"),
-                ("approval_year", "ALTER TABLE drugs ADD COLUMN approval_year VARCHAR(20) DEFAULT ''"),
                 ("indication_approval_source", "ALTER TABLE drugs ADD COLUMN indication_approval_source VARCHAR(500) DEFAULT ''"),
                 ("drug_insurance_date", "ALTER TABLE drugs ADD COLUMN drug_insurance_date VARCHAR(100) DEFAULT ''"),
                 ("manual_url", "ALTER TABLE drugs ADD COLUMN manual_url VARCHAR(500) DEFAULT ''"),

@@ -23,7 +23,6 @@ class Drug(Base):
     approval_country = Column(String(50), default="中国")
     
     china_approval_date = Column(String(100), default="")          # 药品上市时间
-    approval_year = Column(String(20), default="")                 # NMPA 批准药品上市年份
     indication_approval_date = Column(String(100), default="")     # 适应症获批时间
     indication_approval_source = Column(String(500), default="")   # 获批时间来源 URL（外部数据必须留源）
     drug_insurance_date = Column(String(100), default="")          # 药品（通用名）最早进医保时间
