@@ -1657,11 +1657,9 @@ def _fetch_vendor_manual(prod: dict) -> tuple[str, dict, bytes]:
 
 
 def _fill_manual_links(products: list[dict]) -> None:
-    """补说明书链接：CDE（官方申报）> 厂家官网 PDF > 39药品通 > 百科。"""
+    """补说明书链接：CDE（官方申报）> 厂家官网 PDF；不再用 39 的说明书。"""
     vendor_budget = _VENDOR_MAX_PER_QUERY
     for prod in products:
-        if prod.get("_skip_manual"):
-            continue
         generic = str(prod.get("generic_name") or "").strip()
         manufacturer = str(prod.get("manufacturer") or "").strip()
         if not generic:
@@ -1675,7 +1673,7 @@ def _fill_manual_links(products: list[dict]) -> None:
         if found:
             url = found.get("pdf_rel") or found.get("detail_url", "")
         # 官网 PDF：能证明是这家企业的才用（老药/新仿制常常没有 CDE 记录）
-        if not url and vendor_budget > 0:
+        if not url and not prod.get("_skip_manual") and vendor_budget > 0:
             vendor_url, identity, _pdf = _fetch_vendor_manual(prod)
             if vendor_url:
                 url = vendor_url
@@ -1683,16 +1681,6 @@ def _fill_manual_links(products: list[dict]) -> None:
                 # 境内批件常常没登商品名，官网说明书里写了就补上
                 if not str(prod.get("brand_name") or "").strip() and identity.get("brand"):
                     prod["brand_name"] = _clean_brand_name(identity["brand"]) or ""
-        if not url:
-            candidate = prod.get("_ypk_manual") or {}
-            ypk_mfr = str(candidate.get("manufacturer") or "")
-            brand = str(prod.get("brand_name") or "").strip()
-            if candidate.get("url") and (
-                _same_company(ypk_mfr, manufacturer)
-                # 39 没写生产企业时，退而要求页面标题里有商品名（避免拿到别家的同名药）
-                or (not ypk_mfr and brand and brand in str(candidate.get("title") or ""))
-            ):
-                url = candidate["url"]
         if url:
             prod["manual_url"] = url
             if found:
@@ -2394,7 +2382,7 @@ def _enrich_generic_manuals(products: list[dict]) -> None:
         generic = str(prod.get("generic_name") or "").strip()
         manufacturer = str(prod.get("manufacturer") or "").strip()
         # 没有自己的说明书 → 去目录集/CDE 找；找到才有链接，没有就不挂
-        if not str(prod.get("manual_url") or "").strip() and generic and not prod.get("_skip_manual"):
+        if not str(prod.get("manual_url") or "").strip() and generic:
             try:
                 found = cde_source.fetch_manual_link(generic, manufacturer) or {}
             except Exception as exc:  # noqa: BLE001
@@ -2648,13 +2636,11 @@ def _supplement_public_sources(products: list[dict]) -> int:
             if not ypk:
                 ypk = ypk39_source.fetch(full_name)
             if ypk:
-                if not str(prod.get("manual_url") or "").strip() and ypk.get("manual_url"):
-                    prod["manual_url"] = str(ypk.get("manual_url") or "")
                 if not str(prod.get("manufacturer") or "").strip() and ypk.get("manufacturer"):
                     prod["manufacturer"] = normalize_manufacturer(str(ypk.get("manufacturer") or ""))
                 if not str(prod.get("brand_name") or "").strip() and ypk.get("title"):
                     prod["brand_name"] = _clean_web_brand(str(ypk.get("title") or ""), generic)
-                # 39 只补说明书链接/厂家/商品名等，不参与适应症解析。
+                # 39 只补厂家/商品名等，不提供说明书链接，也不参与适应症解析。
         except Exception as exc:  # noqa: BLE001
             logger.warning("💊 [39补充] %s 失败: %s", generic, exc)
 

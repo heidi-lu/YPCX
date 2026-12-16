@@ -2256,7 +2256,7 @@ def test_manual_supplement_ignores_baike_and_39_indications(monkeypatch):
     assert prod["brand_name"] == "测试商品"
     assert prod["china_approval_date"] == "2020-01"
     assert prod["indications"] == []
-    assert prod["manual_url"] == "/manual/vtest"
+    assert prod["manual_url"] == ""
 
 
 def test_manual_supplement_accepts_dxy_indications(monkeypatch):
@@ -2276,6 +2276,30 @@ def test_manual_supplement_accepts_dxy_indications(monkeypatch):
     agent._supplement_public_sources([prod])
     assert {i["indication_short"] for i in prod["indications"]} == {"艾滋病", "乙型肝炎"}
     assert all(i["dosage_full"] == "每日一次" for i in prod["indications"])
+
+
+def test_manual_links_cde_even_for_complete_pdf_rows(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {
+        "pdf_rel": "/manual/cde1", "detail_url": "https://cde.example/detail",
+    })
+    prod = {"generic_name": "测试药", "manufacturer": "测试厂家", "_skip_manual": True}
+    agent._fill_manual_links([prod])
+    assert prod["manual_url"] == "/manual/cde1"
+
+
+def test_manual_links_ignore_39_manual(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("", {}, b""))
+    prod = {
+        "generic_name": "测试药", "manufacturer": "测试厂家",
+        "_ypk_manual": {"url": "https://ypk.39.net/123/manual", "manufacturer": "测试厂家"},
+    }
+    agent._fill_manual_links([prod])
+    assert prod.get("manual_url", "") == ""
 
 
 def test_create_drug_merges_specs_for_same_indication(client):
