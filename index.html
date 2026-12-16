@@ -619,14 +619,24 @@
                     }
                 };
 
-                const fetchHistory = async () => {
+                const fetchHistory = async (showInTable = false) => {
                     try {
                         const res = await fetch(`${API_BASE}/drugs`);
                         const data = await res.json();
                         libraryRows.value = data;
                         historyDrugs.value = [...new Set(data.map((d) => d.generic_name).filter(Boolean))];
                         stats.value.totalDrugs = historyDrugs.value.length;
-                        // 已收录数据存在 libraryRows，仅用于“在库提示”，不再展示到表格
+                        // 页面首次进入时，直接展示全部已入库数据；查询时仍只展示本次批次
+                        if (showInTable) {
+                            tableData.value = data;
+                            if (table) {
+                                table.setSort([]);
+                                table.setData(tableData.value).then(() => {
+                                    applyFilters();
+                                    table.redraw();
+                                });
+                            }
+                        }
                     } catch (e) { console.error(e); }
                 };
 
@@ -962,7 +972,7 @@
                     });
                     
                     table.on("tableBuilt", function() { table.redraw(); });
-                    fetchHistory();
+                    fetchHistory(true);
                 });
 
                 return {
