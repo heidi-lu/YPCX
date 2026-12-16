@@ -1451,6 +1451,31 @@ def test_pdf_indications_skip_conditional_approval_boilerplate():
     assert any("乳腺癌" in r["indication_short"] for r in rows)
 
 
+def test_pdf_indication_does_not_split_he_or_fibrosis():
+    """「炎症和/或纤维化」是同一句，不能按斜杠切成两个适应症。"""
+    import pymupdf
+
+    from indication_regex import extract_indications_from_pdf
+
+    body = (
+        "说明书全部适应症/功能主治\n"
+        "恩替卡韦适用于病毒复制活跃的慢性成人乙型肝炎的治疗，"
+        "有血清ALT持续升高的证据或中度至重度炎症和/或纤维化的组织学证据。\n"
+        "现行医保目录的医保支付范围\n"
+        "限乙型肝炎。\n"
+    )
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(40, 40, 560, 780), body, fontname="china-s", fontsize=9)
+    data = doc.tobytes()
+    doc.close()
+
+    rows = extract_indications_from_pdf(data)
+    assert len(rows) == 1
+    assert "和/或纤维化" in rows[0]["indication_full"]
+    assert rows[0]["indication_short"] != "纤维化"
+
+
 def test_manufacturer_english_fullname_maps_to_chinese():
     """NMPA 详情页给的是英文全称，要归到中文厂家；赫赛汀 → 罗氏。"""
     from agent import normalize_manufacturer
@@ -1758,8 +1783,8 @@ def test_vendor_cached_pdf_reuse(monkeypatch, tmp_path):
     assert agent._cached_vendor_pdf(url) == b"%PDF-1.7 demo"
 
 
-def test_generics_collapse_to_same_as_originator(monkeypatch):
-    """仿制适应症和原研一致 → 只返回一条「和原研药一致」；没有自己说明书不挂链接。"""
+def test_generics_keep_real_indications_when_same_as_originator(monkeypatch):
+    """仿制适应症和原研一致时保留真实适应症；没有自己说明书不假设一致。"""
     import agent
 
     monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: None)
@@ -1784,15 +1809,15 @@ def test_generics_collapse_to_same_as_originator(monkeypatch):
     products = [originator, no_manual, same, different]
     agent._enrich_generic_manuals(products)
 
-    assert len(no_manual["indications"]) == 1
-    assert no_manual["indications"][0]["indication_short"] == "和原研药一致"
+    assert no_manual["indications"] == []
     # 没有自己的说明书 → 不挂原研的链接
     assert no_manual["manual_url"] == ""
-    assert no_manual["data_note"] == ""
-    # 自己有说明书、适应症和原研一样 → 仍只返回一条，链接保留自己的
-    assert len(same["indications"]) == 1
-    assert same["indications"][0]["indication_short"] == "和原研药一致"
+    assert "待核实" in no_manual["data_note"]
+    # 自己有说明书、适应症和原研一样 → 保留真实适应症和链接
+    assert len(same["indications"]) == 2
+    assert same["indications"][0]["indication_short"] == "转移性乳腺癌"
     assert same["manual_url"] == "/manual/v2"
+    assert same["data_note"] == "与原研药一致"
     # 适应症不一样的（生物类似药减适应症）→ 保留自己的
     assert len(different["indications"]) == 1
     assert different["indications"][0]["indication_short"] == "转移性乳腺癌"
@@ -1811,7 +1836,8 @@ def test_generics_can_use_cde_manual_link(monkeypatch):
                "manual_url": "", "indications": []}
     agent._enrich_generic_manuals([originator, generic])
     assert generic["manual_url"] == "/manual/cde123"
-    assert generic["indications"][0]["indication_short"] == "和原研药一致"
+    assert generic["indications"] == []
+    assert "待核实" in generic["data_note"]
 
 
 def test_legacy_listing_date_from_catalog_then_web(monkeypatch):
@@ -2231,3 +2257,109 @@ def test_create_drug_merges_specs_for_same_indication(client):
         with SessionLocal() as s:
             s.query(Drug).filter(Drug.generic_name == generic).delete()
             s.commit()
+
+
+def test_source_indication_text_completeness():
+    from indication_regex import is_complete_indication_text
+
+    assert is_complete_indication_text("慢性成人乙型肝炎的治疗。")
+    assert not is_complete_indication_text("炎症和")
+    assert not is_complete_indication_text("不良事件（见")
+    assert not is_complete_indication_text("或纤维化的组织学证据。")
+
+
+def test_llm_short_validation_rejects_fragments():
+    import indication_llm
+
+    full = "与其他抗逆转录病毒药物联用，治疗成人HIV-1感染"
+    assert not indication_llm._valid_short("与其他抗逆转录病", full, "HIV-1感染")
+    assert not indication_llm._valid_short("纤维化", "或纤维化的组织学证据。", "纤维化")
+    assert indication_llm._valid_short("HIV-1感染", full, "HIV-1感染")
+
+
+def test_origin_registry_mapping_2020():
+    import agent
+
+    assert agent._judge_origin_by_reg("化药2.4类") == "原研"
+    assert agent._judge_origin_by_reg("化药2.2类") == "原研"
+    assert agent._judge_origin_by_reg("化药3类") == "仿制"
+    assert agent._judge_origin_by_reg("化药4类") == "仿制"
+    assert agent._judge_origin_by_reg("化药5.1类") == "原研"
+    assert agent._judge_origin_by_reg("化药5.2类") == "仿制"
+    assert agent._judge_origin_by_reg("化学药品3.1类") == ""
+    assert agent._judge_origin_by_reg("生物制品3.3类") == "仿制"
+    assert agent._judge_origin_by_reg("生物制品3.4类") == ""
+    assert agent._judge_origin_by_reg("生物制品3类") == ""
+
+
+def test_insurance_matching_uses_full_then_short():
+    full = (
+        "恩替卡韦适用于慢性成人乙型肝炎的治疗，有中度至重度炎症和/或纤维化的组织学证据。"
+    )
+    granule = main._match_nhi("恩替卡韦颗粒", "")
+    assert main._insurance_result(granule, full, "乙型肝炎") == "2023年进入"
+    solution = main._match_nhi("恩替卡韦口服溶液", "")
+    assert main._insurance_result(solution, full, "乙型肝炎") == "2022年进入"
+
+
+def test_nmpa_origin_preliminary_only_fills_blank(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境外生产药品", "holder": "外企",
+    })
+    products = [
+        {"manufacturer": "外企", "origin_type": ""},
+        {"manufacturer": "国内厂", "origin_type": ""},
+        {"manufacturer": "已有", "origin_type": "仿制"},
+    ]
+    agent._apply_nmpa_origin_preliminary(products, "某药")
+    assert products[0]["origin_type"] == "原研"
+    assert products[1]["origin_type"] == "仿制"
+    assert products[2]["origin_type"] == "仿制"
+
+
+def test_flatten_rejects_english_usage_and_contaminated_fields():
+    data = {
+        "generic_name": "PYTEST_CLEAN_FIELDS",
+        "products": [{
+            "generic_name": "PYTEST_CLEAN_FIELDS",
+            "brand_name": "PYTEST_CLEAN_FIELDS片",
+            "specification": "300mg用法用量成人和儿童推荐剂量",
+            "indications": [{
+                "indication_short": "测试适应症",
+                "indication_full": "测试适应症",
+                "dosage_full": "The usual dose is one tablet once daily.",
+            }],
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows
+    assert rows[0]["brand_name"] == ""
+    assert rows[0]["specification"] == "300mg"
+    assert rows[0]["dosage"] == ""
+    assert "英文用法用量已留空" in rows[0]["data_note"]
+
+
+def test_flatten_rejects_spec_from_other_combination():
+    data = {
+        "generic_name": "PYTEST_SPEC_DRUG",
+        "products": [{
+            "generic_name": "PYTEST_SPEC_DRUG",
+            "specification": "每片含拉米夫定300mg和多替拉韦钠50mg",
+            "indications": [{"indication_short": "测试适应症", "indication_full": "测试适应症"}],
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows
+    assert rows[0]["specification"] == ""
+    assert "规格与其他成分不一致" in rows[0]["data_note"]
+
+
+def test_manual_route_redirects_to_login_with_next():
+    from fastapi.testclient import TestClient
+
+    c = TestClient(main.app, follow_redirects=False)
+    res = c.get("/manual/8e6ca74c56937eaed1375f78c22c34d5")
+    assert res.status_code == 302
+    assert res.headers["location"].startswith("/login?next=")

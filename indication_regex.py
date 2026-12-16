@@ -254,12 +254,35 @@ def _split_slash_names(pieces: list[str]) -> list[str]:
         if "/" not in piece:
             out.append(piece)
             continue
+        # 「和/或」「及/或」是并列连词，不是适应症斜杠分隔；否则会把
+        # 「炎症和/或纤维化」错误切成两条（纤维化会被当成独立适应症）。
+        if re.search(r"[和及与或]/[或和及与]", piece):
+            out.append(piece)
+            continue
         segs = [s.strip() for s in re.split(r"\s*/\s*", piece)]
+        if any(s.startswith(("或", "及", "和", "与")) for s in segs):
+            out.append(piece)
+            continue
         if len(segs) >= 2 and all(len(s) >= 3 and _HAS_DISEASE_NAME_RE.search(s) for s in segs):
             out.extend(segs)
         else:
             out.append(piece)
     return out
+
+
+def is_complete_indication_text(text: str) -> bool:
+    """来源适应症是否为完整文本；截断的「……和」「……（见」不能进模型/导出。"""
+    value = str(text or "").strip()
+    if len(value) < 2:
+        return False
+    if re.match(r"^(?:或|及)", value):
+        return False
+    if re.search(r"[和或及与、；;：:]$", value):
+        return False
+    for left, right in (("（", "）"), ("(", ")"), ("【", "】")):
+        if value.count(left) != value.count(right):
+            return False
+    return True
 
 
 def _split_numbered(block: str) -> list[str]:
@@ -572,7 +595,7 @@ def extract_indications_from_pdf(pdf_bytes: bytes) -> list[dict]:
             for labeled in _split_by_disease_label(part)
             for sub in _split_product_sentences(labeled)
             for piece in _split_slash_names(_split_long_labeled_part(sub))
-            if _is_indication_piece(piece) and _short(piece)
+            if _is_indication_piece(piece) and _short(piece) and is_complete_indication_text(piece)
         ]
     except Exception:
         return []

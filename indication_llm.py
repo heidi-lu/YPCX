@@ -15,8 +15,15 @@ from json_repair import repair_json
 
 import llm_client
 
-BAD_WORDS = ("患者", "联用", "Keytruda", "疾病进展", "适用于", "用于")
+BAD_WORDS = (
+    "患者", "联用", "Keytruda", "疾病进展", "适用于", "用于",
+    "抗逆转录", "治疗", "接受", "稳定", "代偿性",
+)
 CATEGORY_SUFFIX_RE = re.compile(r"(癌|瘤|病|炎|综合征|肌无力|哮喘|息肉|感染|疮|紫癜|硬化|纤维化)$")
+_BAD_SHORT_PREFIXES = ("与", "及", "和", "或", "联合", "单药", "本品")
+_NON_DISEASE_SHORT = {
+    "纤维化", "炎症", "硬化", "感染", "疾病", "病变", "增生", "坏死", "组织学证据",
+}
 # 分期/线数/活动度/严重度不是“疾病分型”，不能进 subtype
 STAGE_MARKERS = (
     "局部晚期", "晚期", "转移性", "复发", "不可切除", "可手术", "新辅助",
@@ -90,6 +97,8 @@ def _valid(text: str, full: str) -> bool:
 def _valid_short(short: str, full: str, subtype: str) -> bool:
     """简称可以是原文里没有逐字出现的“大类”，如 肝细胞癌 → 肝癌。"""
     value = _norm(short)
+    if value in _NON_DISEASE_SHORT or value.startswith(_BAD_SHORT_PREFIXES):
+        return False
     if not _valid(value, full):
         if len(value) > 8 or not CATEGORY_SUFFIX_RE.search(value):
             return False

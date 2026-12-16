@@ -375,6 +375,9 @@ def list_domestic(drug_name: str, max_details: int = 5) -> dict:
         core = _core(name)
         same = [r for r in rows if _same_product_name(r.get("product_name", ""), name)]
         grouped = _group_by_manufacturer(same or rows)
+        # 最早的境内企业排前面，既用于“境内最早=原研”的判断，也保证
+        # 受限的 max_details 里不会漏掉最早那家。
+        grouped.sort(key=lambda r: _reg_year(r.get("reg_no")))
         total = len(grouped)
         if total > max_details:
             logger.info("🏛️ [NMPA] %s 境内共 %d 家企业，本次只取前 %d 家",

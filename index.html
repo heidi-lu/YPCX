@@ -298,7 +298,10 @@
                 <el-form-item label="指南提及"><el-input type="textarea" v-model="editForm.guideline_recommendation" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="医保局PDF"><el-input v-model="editForm.nhsa_pdf_url" disabled></el-input></el-form-item>
                 <el-form-item label="PPT摘要"><el-input v-model="editForm.nhsa_ppt_url" disabled></el-input></el-form-item>
-                <el-form-item label="说明书链接"><el-input v-model="editForm.manual_url" disabled></el-input></el-form-item>
+                <el-form-item label="说明书链接">
+                    <el-input v-model="editForm.manual_url" disabled></el-input>
+                    <a v-if="editForm.manual_url" :href="absoluteUrl(editForm.manual_url)" target="_blank" rel="noopener noreferrer" class="link-btn">打开说明书</a>
+                </el-form-item>
                 <el-form-item label="医保类别"><el-input v-model="editForm.insurance_category" disabled></el-input></el-form-item>
                 <el-form-item label="医保限制"><el-input type="textarea" v-model="editForm.insurance_restriction" :rows="3" disabled></el-input></el-form-item>
                 <el-form-item label="剂型"><el-input v-model="editForm.dosage_form" disabled></el-input></el-form-item>
@@ -321,6 +324,28 @@
 
     <script>
         const API_BASE = "";
+        const absoluteUrl = (raw) => {
+            const value = String(raw || "").trim();
+            if (!value) return "";
+            if (/^https?:\/\//i.test(value)) return value;
+            if (value.startsWith("/")) return window.location.origin + value;
+            return value;
+        };
+        const makeManualLinksAbsolute = (workbook) => {
+            const origin = window.location.origin;
+            for (const sheet of Object.values((workbook && workbook.Sheets) || {})) {
+                for (const cell of Object.values(sheet || {})) {
+                    if (!cell || typeof cell.v !== "string") continue;
+                    const value = cell.v.trim();
+                    if (value.startsWith("/manual/")) {
+                        const abs = origin + value;
+                        cell.v = abs;
+                        if (cell.l && cell.l.Target) cell.l.Target = abs;
+                    }
+                }
+            }
+            return workbook;
+        };
         const { createApp, ref, onMounted } = Vue;
         const { ElMessage, ElMessageBox } = ElementPlus;
         let csrfToken = "";
@@ -378,8 +403,8 @@
             const val = cell.getValue();
             if (!val) return "";
             let raw = String(val).trim();
-            // 后端自己存的说明书（/manual/xxx）拼上 API 地址
-            if (raw.startsWith("/")) raw = API_BASE + raw;
+            // 后端自己存的说明书（/manual/xxx）用绝对地址，表格/新标签页都能打开
+            if (raw.startsWith("/")) raw = absoluteUrl(raw);
             if (!/^https?:\/\//i.test(raw)) return escapeHtml(raw);
             return `<a href="${escapeHtml(raw)}" target="_blank" rel="noopener noreferrer" class="link-btn">查看</a>`;
         }
@@ -644,7 +669,11 @@
                             table.download("csv", exportFileName("csv"), { rowRange: "active" });
                             ElMessage.warning("Excel 组件未加载，已改为导出 CSV");
                         } else {
-                            table.download("xlsx", exportFileName("xlsx"), { sheetName: "药品数据", rowRange: "active" });
+                            table.download("xlsx", exportFileName("xlsx"), {
+                                sheetName: "药品数据",
+                                rowRange: "active",
+                                documentProcessing: makeManualLinksAbsolute
+                            });
                         }
                         table.clearFilter();
                         applyFilters();
@@ -958,7 +987,7 @@
                     globalSearch, onlyPending, onlyApproved, onlyRejected,
                     currentUser, isAdmin, logout,
                     handleSuggestSelect, handleAddFromInput, removeDrug, handleSearch, cancelQuery, exportData, statusLabel, progressStatusOf, approveAll, approveDrug,
-                    drawerVisible, editForm, saveEdit,
+                    drawerVisible, editForm, saveEdit, absoluteUrl,
                     querySearch, applyFilters, onGlobalSearch, indicationSortMode, resortTable  
                 };
             },

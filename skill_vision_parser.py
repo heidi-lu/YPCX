@@ -277,8 +277,7 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     text = _normalize_compat(text)
 
     clean_text = re.sub(r'\s+', '', text)
-    m_reg = re.search(r'(?:药品)?注册分类[：:]?([\u4e00-\u9fa5a-zA-Z0-9\.]+)', clean_text)
-    if m_reg: res["registration_category"] = m_reg.group(1).strip()
+    # 注册分类以 PDF 为准，PPT 不再重复解析；指南只从 PPT 取。
 
     brand = _extract_brand_from_text(clean_text)
     if brand:
@@ -336,9 +335,9 @@ def _extract_body_info(pdf_bytes: bytes) -> dict:
         prompt = """提取正文信息。严格输出JSON：
         {"dosage_form":"", "specification":"", "indications":[{
             "indication_short":"极简疾病名", "indication_full":"完整原话", 
-            "dosage_full":"用法用量", "guidelines":[{"name":"", "recommendation":"", "level":""}]
-        }]}
-        【死命令】：1. 遇到分号必须拆分。2. 不要输出获批时间；说明书正文通常没有分适应症获批日期，由 PPT/官方公告另行解析。3. 找不到的字段填 ""。"""
+            "dosage_full":"用法用量"
+        }]} 
+        【死命令】：1. 遇到分号必须拆分。2. 不要输出获批时间；说明书正文通常没有分适应症获批日期，由 PPT/官方公告另行解析。3. 不要从 PDF 提取指南，指南只从 PPT 取。4. 找不到的字段填 ""。"""
         resp = _call_vlm(urls, prompt)
         return _clean_parse_json(resp)
     except VisionAccountError:
@@ -402,12 +401,14 @@ def extract_medical_pdf_vision(pdf_bytes: bytes | None, ppt_bytes: bytes | None 
         if body:
             if body.get("dosage_form"): res["dosage_form"] = body["dosage_form"]
             if body.get("specification"): res["specification"] = body["specification"]
-            if body.get("indications"): res["indications"] = body["indications"]
+            if body.get("indications"):
+                for ind in body["indications"]:
+                    ind.pop("guidelines", None)
+                res["indications"] = body["indications"]
 
     if ppt_bytes:
         ppt_res = _extract_ppt_info(ppt_bytes)
         if ppt_res.get("brand_name") and not res.get("brand_name"): res["brand_name"] = ppt_res["brand_name"]
-        if ppt_res.get("registration_category") and not res.get("registration_category"): res["registration_category"] = ppt_res["registration_category"]
         if ppt_res.get("specification") and not res.get("specification"): res["specification"] = ppt_res["specification"]
         if ppt_res.get("reference_brand") and not res.get("reference_brand"): res["reference_brand"] = ppt_res["reference_brand"]
         if ppt_res.get("generic_first_listing"): res["generic_first_listing"] = ppt_res["generic_first_listing"]

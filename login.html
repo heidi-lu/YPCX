@@ -51,6 +51,10 @@
         const form = document.getElementById("loginForm");
         const errorEl = document.getElementById("error");
         const submitBtn = document.getElementById("submitBtn");
+        const nextPath = (() => {
+            const raw = new URLSearchParams(window.location.search).get("next") || "/";
+            return raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+        })();
 
         async function alreadyLoggedIn() {
             try {
@@ -58,8 +62,8 @@
                 if (!res.ok) return;
                 const data = await res.json();
                 if (data.authenticated) {
-                    if (data.user && data.user.must_change_password) window.location.href = "/change-password";
-                    else window.location.href = "/";
+                    if (data.user && data.user.must_change_password) window.location.href = `/change-password?next=${encodeURIComponent(nextPath)}`;
+                    else window.location.href = nextPath;
                 }
             } catch (e) { /* ignore */ }
         }
@@ -84,8 +88,8 @@
                     errorEl.textContent = data.detail || "登录失败";
                     return;
                 }
-                if (data.user && data.user.must_change_password) window.location.href = "/change-password";
-                else window.location.href = "/";
+                if (data.user && data.user.must_change_password) window.location.href = `/change-password?next=${encodeURIComponent(nextPath)}`;
+                else window.location.href = nextPath;
             } catch (e) {
                 errorEl.textContent = "网络错误，请稍后重试";
             } finally {

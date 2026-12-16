@@ -444,7 +444,15 @@ def fetch_manual_link(generic_name: str, manufacturer: str = "") -> dict | None:
             logger.info("📘 [CDE] 该条没有说明书附件: %s (acceptid=%s)", generic_name, acceptid)
             return None
         existing = os.path.join(MANUAL_DIR, f"{acceptid}.pdf")
-        local = existing if os.path.exists(existing) else _download_manual(browser, acceptid)
+        local = existing if os.path.exists(existing) else ""
+        for attempt in range(2):
+            if local:
+                break
+            local = _download_manual(browser, acceptid)
+            if not local:
+                logger.warning("📘 [CDE] %s 说明书第 %d 次下载失败", generic_name, attempt + 1)
+        if not local:
+            logger.warning("📘 [CDE] %s 说明书下载失败，保留来源页", generic_name)
         data = {
             "detail_url": DETAIL_URL.format(acceptid=acceptid),
             "manual_file": manual.get("name", ""),

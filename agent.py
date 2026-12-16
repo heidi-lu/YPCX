@@ -17,6 +17,7 @@ from indication_regex import (
     extract_dosage_from_manual_pdf,
     extract_indications_from_manual_pdf,
     extract_indications_from_pdf,
+    is_complete_indication_text,
     disease_short_from_full,
     looks_like_short_fragment,
     strip_short_patient_tail,
@@ -309,15 +310,15 @@ def _judge_origin_by_reg(reg_cat: str) -> str:
     
     # 治疗用生物制品明细
     if "生物制品" in clean_reg:
-        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "2.4类", "3.1类", "3.2类"]: 
+        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "2.4类", "3.1类", "3.2类"]:
             return "原研"
-        if cls in ["3.3类", "3类"]: 
+        if cls == "3.3类":
             return "仿制"
     # 化学药明细
     else:
-        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "3.1类", "5.1类"]: 
+        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "2.4类", "5.1类"]:
             return "原研"
-        if cls in ["3类", "4类", "3.3类", "3.4类", "5.2类"]: 
+        if cls in ["3类", "4类", "5.2类"]:
             return "仿制"
         
     return ""
@@ -948,6 +949,92 @@ def _infer_origin_types(products: list[dict]) -> None:
                 prod["origin_type"] = "仿制"
 
 
+def _nmpa_origin_manufacturer(generic_name: str) -> str:
+    """NMPA 初步判断：有境外记录取境外最早；没有境外取境内最早。"""
+    name = str(generic_name or "").strip()
+    if not name:
+        return ""
+    try:
+        hit = nmpa_source.lookup(name) or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("🏛️ [NMPA原研判断] %s 查询失败: %s", name, exc)
+        return ""
+    if not hit.get("found"):
+        return ""
+    return normalize_manufacturer(
+        str(hit.get("holder") or hit.get("manufacturer") or "")
+    )
+
+
+def _apply_nmpa_origin_preliminary(products: list[dict], generic_name: str) -> None:
+    """只补没有注册分类判断结果的行；PDF/PPT 注册分类已经定下来的不覆盖。"""
+    blanks = [
+        p for p in products
+        if not str(p.get("origin_type") or "").strip()
+        and str(p.get("manufacturer") or "").strip()
+    ]
+    if not blanks:
+        return
+    origin_mfr = _nmpa_origin_manufacturer(generic_name)
+    if not origin_mfr:
+        return
+    for prod in blanks:
+        mfr = normalize_manufacturer(str(prod.get("manufacturer") or ""))
+        if not mfr:
+            continue
+        if mfr == origin_mfr or mfr in origin_mfr or origin_mfr in mfr:
+            prod["origin_type"] = "原研"
+        else:
+            prod["origin_type"] = "仿制"
+
+
+def _mark_earliest_domestic_originator(products: list[dict]) -> None:
+    """NMPA 老药线：没有境外原研时，境内最早上市的那家就是原研。"""
+    if any(str(p.get("origin_type") or "") == "原研" for p in products):
+        return
+    generic = next(
+        (str(p.get("generic_name") or "").strip() for p in products
+         if str(p.get("generic_name") or "").strip()),
+        "",
+    )
+    if generic:
+        try:
+            looked = nmpa_source.lookup(generic) or {}
+        except Exception:  # noqa: BLE001
+            looked = {}
+        if looked.get("found") and looked.get("scope") == "境外生产药品":
+            return
+        if looked.get("found"):
+            origin_mfr = normalize_manufacturer(
+                str(looked.get("holder") or looked.get("manufacturer") or "")
+            )
+            for product in products:
+                if not product.get("_from_nmpa"):
+                    continue
+                mfr = normalize_manufacturer(str(product.get("manufacturer") or ""))
+                if origin_mfr and mfr and (
+                    mfr == origin_mfr or mfr in origin_mfr or origin_mfr in mfr
+                ):
+                    product["origin_type"] = "原研"
+                    return
+    domestic = [
+        p for p in products
+        if p.get("_from_nmpa") and str(p.get("manufacturer") or "").strip()
+    ]
+    if not domestic:
+        return
+
+    def _year(product: dict) -> int:
+        match = re.search(r"(19|20)\d{2}", str(product.get("china_approval_date") or ""))
+        return int(match.group(0)) if match else 9999
+
+    earliest = min(domestic, key=_year)
+    if _year(earliest) == 9999:
+        return
+    earliest["origin_type"] = "原研"
+    for product in domestic:
+        if product is not earliest and not product.get("origin_type"):
+            product["origin_type"] = "仿制"
 def _build_originator_from_baike(products: list[dict], generic_name: str) -> None:
     """缺原研时，用「参照药名」查百科补一条原研行。
 
@@ -2358,8 +2445,8 @@ def _enrich_generic_manuals(products: list[dict]) -> None:
     """仿制药的说明书 + 适应症：
 
     - 有自己说明书（官网/目录集）就挂自己的链接；没有就不挂（**绝不挂原研的**）；
-    - 适应症和原研一致（或本来就没自己的说明书）→ 只返回一条「和原研药一致」，
-      不再把原研的 6 条照抄过来。
+    - 适应症和原研一致的，保留仿制自己的真实适应症，只加备注；
+    - 没有自己说明书的，不假设「和原研一致」，留空并标记待核实。
     """
     originator = next((p for p in products
                        if p.get("origin_type") == "原研" and p.get("indications")), None)
@@ -2401,26 +2488,15 @@ def _enrich_generic_manuals(products: list[dict]) -> None:
             or _indication_name_set(own) == originator_names
         )
         if same_as_originator:
-            dosage = ""
-            for ind in own:
-                dosage = dosage or str(ind.get("dosage_full") or "")
-            if not dosage and originator:
-                for ind in originator.get("indications") or []:
-                    dosage = dosage or str(ind.get("dosage_full") or "")
-                    if dosage:
-                        break
-            prod["indications"] = [{
-                "indication_short": "和原研药一致",
-                "indication_full": "和原研药一致",
-                "approval_country": "中国",
-                "approval_date": "",
-                "dosage_full": dosage,
-                # 这是合并后的占位行，别让归一化模型把它拆成别的病名
-                "_llm_normalized": True,
-            }]
-            prod["data_note"] = ""
-            logger.info("📄 [老药线] %s / %s 适应症与原研一致 → 只返回一条「和原研药一致」",
-                        generic, manufacturer or prod.get("brand_name") or "")
+            note = str(prod.get("data_note") or "").strip()
+            if own:
+                prod["data_note"] = note or "与原研药一致"
+                logger.info("📄 [老药线] %s / %s 适应症与原研一致，保留真实适应症",
+                            generic, manufacturer or prod.get("brand_name") or "")
+            else:
+                prod["data_note"] = note or "未找到说明书，适应症待核实"
+                logger.info("📄 [老药线] %s / %s 没找到说明书，不假设与原研一致",
+                            generic, manufacturer or prod.get("brand_name") or "")
 
 
 def _fill_legacy_listing_date(products: list[dict]) -> None:
@@ -2722,11 +2798,13 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
         })
     emit(82, "NMPA 建档（境内厂家）")
     info = _add_generics_from_nmpa(products, generic_name, set(), copy_indications=False)
+    _mark_earliest_domestic_originator(products)
+    _infer_origin_types(products)
     emit(86, "查官网说明书")
     _fill_manual_from_pdf(products)
     emit(86, "补充说明书（CDE/用药助手/百科/39）")
     _supplement_public_sources(products)
-    # 仿制：有自己说明书就挂自己的；和原研一致就只返回一条「和原研药一致」
+    # 仿制：有自己说明书就挂自己的；与原研一致时保留真实适应症、只加备注
     _enrich_generic_manuals(products)
     # 原研的上市时间：目录集优先，其次网搜（带来源），都没有就留空
     emit(87, "补原研上市时间")
@@ -2873,6 +2951,10 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
             source_snapshot.save_doc(latest_ppt["url"], ppt_b)
         
         res = extract_medical_pdf_vision(pdf_b, ppt_b) or {}
+        res["indications"] = [
+            ind for ind in (res.get("indications") or [])
+            if is_complete_indication_text(ind.get("indication_full") or ind.get("indication_short") or "")
+        ]
         if pdf_b:
             # 申报材料里「新增适应症或功能主治 / 获批时间」那张表：能找到的获批时间就用上
             res["new_indication_dates"] = _collect_new_indication_dates(pdf_b)
@@ -2899,27 +2981,15 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
         brand = _clean_brand_name(res.get("brand_name", ""))
         dosage_f = _normalize_dosage_form(res.get("dosage_form", ""))
         
-        # 厂家及原研判定
+        # 厂家归一；原研/仿制先看 PDF/PPT 注册分类（第二步），厂家字典只做最后兜底
         raw_mfr = _local_simplify_manufacturer(res.get("manufacturer", ""))
         final_mfr = raw_mfr
-        origin_type = ""
-        
-        # 查原研字典一票否决
+        # 厂家名称仍按原研厂家字典做标准名归一，但不在这里决定原研/仿制
         for alias, standard_name in ORIGIN_MFR_MAPPING.items():
             if alias in raw_mfr.lower():
-                origin_type = "原研"
                 final_mfr = standard_name
                 break
-                
-        # 如果字典没命中，查注册分类
-        if not origin_type:
-            reg_cat = res.get("registration_category", "")
-            origin_type = _judge_origin_by_reg(reg_cat)
-            if not origin_type and "中国" in str(res.get("first_launch_country", "")):
-                # 全球首个上市国家是中国 → 该通用名是中国首发，按原研
-                origin_type = "原研"
-            if not origin_type:
-                origin_type = ""
+        origin_type = _judge_origin_by_reg(res.get("registration_category", ""))
         
         origin_region = _judge_origin_region(
             res.get("first_launch_country", ""), res.get("approval_number", ""), final_mfr
@@ -3061,6 +3131,9 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
         }
         all_extracted_products.append(prod)
 
+    # PDF/PPT 注册分类已经给出原研/仿制的，保持不动；没有给出的才用 NMPA 初步判断
+    _apply_nmpa_origin_preliminary(all_extracted_products, drug_name)
+
     # 完整档：商品名、上市时间、适应症、用法用量都齐，不再跑说明书补充/说明书链接
     for prod in all_extracted_products:
         if _material_is_complete(prod):
@@ -3103,6 +3176,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     emit(82, "仿制药：NMPA 建档")
     generics_info = _add_latest_generics(
         all_extracted_products, primary_generic_name, _recent_cutoff(), existing_brands)
+    _mark_earliest_domestic_originator(all_extracted_products)
     emit(84, "仿制药：CDE 说明书")
     _enrich_generic_manuals(all_extracted_products)
 

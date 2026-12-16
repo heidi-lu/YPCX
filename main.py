@@ -1,12 +1,14 @@
 import json
 import asyncio
+import html
 import os
 import re
 import uuid
 import unicodedata
 import logging
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from urllib.parse import quote
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
@@ -16,7 +18,7 @@ from config import QUERY_CONCURRENCY, QUERY_MAX_BATCH, INDICATION_DICTS, INSURAN
 from db import init_db, get_db, SessionLocal
 from models import AuditLog, Drug, Feedback
 import usage_store
-from auth import actor_snapshot, require_admin, require_user, write_audit
+from auth import actor_snapshot, require_admin, require_user, resolve_session, write_audit
 from auth_routes import router as auth_router
 from agent import (
     fetch_new_drug,
@@ -419,6 +421,7 @@ def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str) -> str:
         return "未纳入"
 
     full = str(ind_full or "")
+    short = str(ind_name or "")
     present: list[int] = []
     for year in years:
         raw = re.sub(r"\s+", "", str(timeline.get(str(year), "")))
@@ -427,7 +430,11 @@ def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str) -> str:
             present.append(year)
             continue
         clauses = _restriction_clauses(timeline.get(str(year), ""))
-        if any(_clause_matches_indication(c, full, ind_name) for c in clauses):
+        # 先用完整适应症匹配；完整文本匹配不到，再用简称兜底。
+        matched = any(_clause_matches_indication(c, full, "") for c in clauses)
+        if not matched and short:
+            matched = any(_clause_matches_indication(c, full, short) for c in clauses)
+        if matched:
             present.append(year)
 
     if not present:
@@ -750,6 +757,56 @@ def _optional_text(value) -> str:
     return "" if text in {"未提供", "未提及", "未知", "暂无", "无"} else text
 
 
+_SPEC_STOP_RE = re.compile(r"(?:用法用量|适应症|功能主治|批准文号|商品名|药品名称|规格)")
+
+
+def _clean_usage_text(value) -> str:
+    """说明书用法用量：解码 HTML 实体；纯英文来源不直接进中文表。"""
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]{1,80}>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if text and not re.search(r"[\u4e00-\u9fa5]", text) and re.search(r"[A-Za-z]{4,}", text):
+        return ""
+    return text
+
+
+def _clean_spec_text(value, generic_name) -> str:
+    """规格只留含量/包装；标签串入和明显串到别的复方成分时清掉。"""
+    text = variant_normalized_name(str(value or "")).strip()
+    if not text:
+        return ""
+    text = _SPEC_STOP_RE.split(text, maxsplit=1)[0].strip("，,；; ")
+    if not text:
+        return ""
+    if "每片含" in text:
+        generic = variant_normalized_name(str(generic_name or ""))
+        generic = _FORM_WORD_RE.sub("", generic)
+        body = text.split("每片含", 1)[1]
+        windows = [
+            generic[i:i + 3]
+            for i in range(max(0, len(generic) - 2))
+            if len(generic[i:i + 3]) == 3
+        ]
+        if windows and not any(window in body for window in windows):
+            return ""
+    return text
+
+
+def _clean_brand_text(brand, generic_name) -> str:
+    """商品名不能就是「通用名 + 剂型」这种伪商品名。"""
+    text = variant_normalized_name(str(brand or "")).strip()
+    if not text:
+        return ""
+    generic = variant_normalized_name(str(generic_name or "")).strip()
+    if text == generic:
+        return ""
+    if generic and text.startswith(generic):
+        suffix = text[len(generic):]
+        if suffix and _FORM_WORD_RE.fullmatch(suffix):
+            return ""
+    return text
+
+
 def _year_of_text(value) -> int:
     match = re.search(r"(19|20)\d{2}", str(value or ""))
     return int(match.group(0)) if match else 0
@@ -1002,7 +1059,7 @@ def flatten_to_rows(data: dict) -> list:
         processed_inds = []
         for idx, ind in enumerate(inds):
             ind_name, ind_subtype = display_info[idx]
-            match_name = ind_subtype or ind_name
+            match_name = ind_name
             if ind.get("brand_override") and ind.get("brand_name"):
                 row_brand = ind["brand_name"]
             else:
@@ -1026,12 +1083,21 @@ def flatten_to_rows(data: dict) -> list:
             })
 
         # 👇 移除了 market_data 组装
+        product_generic = variant_normalized_name(
+            str(product.get("generic_name") or generic_name)
+        )
+        raw_spec = str(product.get("specification") or "")
+        cleaned_spec = _clean_spec_text(raw_spec, product_generic)
+        base_notes = str(product.get("data_note") or "").strip()
+        if raw_spec.strip() and not cleaned_spec:
+            base_notes = "；".join(x for x in (base_notes, "规格与其他成分不一致，已留空") if x)
         base = {
-            "generic_name": product.get("generic_name", generic_name), "drug_type": data.get("drug_type", ""),
-            "brand_name": product.get("brand_name", ""), "manufacturer": product.get("manufacturer", ""),
+            "generic_name": product_generic, "drug_type": data.get("drug_type", ""),
+            "brand_name": _clean_brand_text(product.get("brand_name", ""), product_generic),
+            "manufacturer": variant_normalized_name(product.get("manufacturer", "")),
             "origin_type": product.get("origin_type", ""), 
             "china_approval_date": product.get("china_approval_date", ""),
-            "specification": product.get("specification", ""), "packaging_spec": product.get("packaging_spec", ""),
+            "specification": cleaned_spec, "packaging_spec": product.get("packaging_spec", ""),
             "dosage_form": product.get("dosage_form", ""),
             "price_market": product.get("price_market", ""),
             "price_insurance": _insurance_price_text(nhi_for_base),
@@ -1039,7 +1105,7 @@ def flatten_to_rows(data: dict) -> list:
             "nhsa_pdf_url": product.get("nhsa_pdf_url", ""),
             "nhsa_ppt_url": product.get("nhsa_ppt_url", ""),
             "manual_url": product.get("manual_url", ""),
-            "data_note": product.get("data_note", ""),
+            "data_note": base_notes,
             "insurance_category": nhi_for_base.get("insurance_category", "") if nhi_for_base else "",
             "insurance_restriction": nhi_for_base.get("latest_restriction", "") if nhi_for_base else "",
             "drug_insurance_date": _clamp_drug_insurance_date(
@@ -1050,11 +1116,11 @@ def flatten_to_rows(data: dict) -> list:
 
         for pi in processed_inds:
             ind = pi["ind"]
-            ind_name = pi["ind_name"]
-            ind_subtype = pi["ind_subtype"]
-            row_brand = pi["brand_name"]
+            ind_name = variant_normalized_name(pi["ind_name"])
+            ind_subtype = variant_normalized_name(pi["ind_subtype"])
+            row_brand = _clean_brand_text(pi["brand_name"], product_generic)
             country = pi["country"]
-            ind_full = ind.get("indication_full", "")
+            ind_full = variant_normalized_name(ind.get("indication_full", ""))
             if country == "中国" and ind_full and not re.search(r"[\u4e00-\u9fa5]", ind_full):
                 continue
             nhi_for_status = local_nhi or target_nhi
@@ -1070,7 +1136,9 @@ def flatten_to_rows(data: dict) -> list:
             guidelines = ind.get("guidelines", [])
             g_names = " / ".join([g.get("name", "") for g in guidelines if g.get("name")])
             g_recs = " / ".join([g.get("recommendation", "") for g in guidelines if g.get("recommendation")])
-            full_dosage = _optional_text(ind.get("dosage_full") or ind.get("dosage", ""))
+            raw_dosage = _optional_text(ind.get("dosage_full") or ind.get("dosage", ""))
+            full_dosage = _clean_usage_text(raw_dosage)
+            usage_cleared = bool(raw_dosage and not full_dosage)
             ind_approval = _clamp_indication_approval_date(
                 ind.get("approval_date", ""), base.get("china_approval_date", ""), country
             )
@@ -1079,6 +1147,15 @@ def flatten_to_rows(data: dict) -> list:
             listing_year = _year_of_text(row_listing)
             ins_year = _year_of_text(ind_ins_status)
             notes = str(base.get("data_note") or "").strip()
+            if usage_cleared:
+                notes = "；".join(x for x in (notes, "英文用法用量已留空") if x)
+            raw_row_spec = str(ind.get("specification") or "")
+            if raw_row_spec.strip():
+                row_spec = _clean_spec_text(raw_row_spec, product_generic)
+                if not row_spec:
+                    notes = "；".join(x for x in (notes, "规格与其他成分不一致，已留空") if x)
+            else:
+                row_spec = base.get("specification", "")
             old_drug = bool(listing_year and listing_year < 2010)
             if country == "中国" and product.get("origin_type") == "原研" and ins_year and ind_approval:
                 if _year_of_text(ind_approval) >= ins_year:
@@ -1092,12 +1169,12 @@ def flatten_to_rows(data: dict) -> list:
 
             rows.append({**base,
                 "brand_name": row_brand,
-                "specification": normalize_specification(ind.get("specification") or base.get("specification", "")),
+                "specification": normalize_specification(row_spec),
                 "china_approval_date": row_listing,
                 "data_note": notes,
                 "indication_short": ind_name, "indication_subtype": ind_subtype,
                 "_llm_indication": pi.get("_llm_indication", False),
-                "indication_full": ind.get("indication_full", ind_name),
+                "indication_full": ind_full or ind_name,
                 "approval_country": country,
                 "indication_approval_date": ind_approval,
                 "indication_approval_source": ind_approval_source,
@@ -1391,13 +1468,22 @@ async def query_stream(request: Request, drug_names: str, current_user=Depends(r
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 @app.get("/manual/{acceptid}")
-def get_manual(acceptid: str, request: Request, current_user=Depends(require_user)):
+def get_manual(acceptid: str, request: Request, db: Session = Depends(get_db)):
     """把已收录的说明书 PDF 直接发给前端（CDE 的附件直链换会话会返回假文档，只能自己存一份）。
 
     acceptid 有两种：CDE 的 acceptid（纯十六进制），以及厂家官网 PDF 的 v<hash>。
     """
     if not re.fullmatch(r"v?[0-9a-f]{8,64}", acceptid or ""):
         raise HTTPException(status_code=400, detail="非法的说明书编号")
+    current_user, session = resolve_session(request, db)
+    if not current_user or not session:
+        next_path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(
+            url=f"/login?next={quote(next_path, safe='/')}",
+            status_code=302,
+        )
+    if current_user.must_change_password:
+        return RedirectResponse(url="/change-password", status_code=302)
     for suffix in (".pdf", ".doc"):
         path = os.path.join(cde_source.MANUAL_DIR, f"{acceptid}{suffix}")
         if os.path.isfile(path):
