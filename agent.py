@@ -2096,7 +2096,8 @@ MAX_GENERIC_ROWS = 5
 
 
 def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_brands: set,
-                            copy_indications: bool = True) -> dict:
+                            copy_indications: bool = True,
+                            skip_if_over: int | None = None) -> dict:
     """按 NMPA「境内生产药品」的厂家建档，最多建 MAX_GENERIC_ROWS 家。
 
     官方数据只给「企业 + 批准文号 + 年份 + 剂型 + 规格（+ 商品名，有就带）」，
@@ -2106,7 +2107,9 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
     """
     info = {"added": 0, "total": 0, "truncated": False}
     try:
-        data = nmpa_source.list_domestic(generic_name, max_details=MAX_GENERIC_ROWS)
+        kwargs = {"skip_if_over": skip_if_over} if skip_if_over is not None else {}
+        data = nmpa_source.list_domestic(
+            generic_name, max_details=MAX_GENERIC_ROWS, **kwargs)
     except Exception as exc:  # noqa: BLE001
         logger.warning("🌐 [NMPA] 境内仿制药查询失败 %s: %s", generic_name, exc)
         return info
@@ -2114,6 +2117,8 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
     total = int((data or {}).get("total") or len(rows))
     info["total"] = total
     if not rows:
+        if skip_if_over is not None and int((data or {}).get("search_total") or 0) > skip_if_over:
+            info["skipped"] = True
         return info
 
     def _pick_reference() -> tuple[dict, str]:
@@ -2184,13 +2189,15 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
     return info
 
 
-def _add_latest_generics(products: list[dict], generic_name: str, cutoff: str, existing_brands: set) -> dict:
+def _add_latest_generics(products: list[dict], generic_name: str, cutoff: str, existing_brands: set,
+                         skip_if_over: int | None = None) -> dict:
     """补仿制药：先按 NMPA 境内厂家建档，一家都建不出来才退回网搜。"""
     empty = {"added": 0, "total": 0, "truncated": False}
     if not products or not generic_name:
         return empty
-    info = _add_generics_from_nmpa(products, generic_name, existing_brands)
-    if info["added"]:
+    kwargs = {"skip_if_over": skip_if_over} if skip_if_over is not None else {}
+    info = _add_generics_from_nmpa(products, generic_name, existing_brands, **kwargs)
+    if info["added"] or info.get("skipped"):
         return info
     hits = ds_search(f"{generic_name} 最新获批 仿制药 生物类似药 NMPA {cutoff}", 5)
     if not hits:
@@ -3105,8 +3112,12 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     # ================= 第二步：仿制药先走 NMPA 建档 → CDE 说明书 =================
     # 不再先「网搜商品名」：NMPA 境内生产药品又快又准（厂家/批准文号/年份/剂型/规格/商品名）
     emit(82, "仿制药：NMPA 建档")
+    has_originator = any(
+        str(p.get("origin_type") or "") == "原研" for p in all_extracted_products
+    )
     generics_info = _add_latest_generics(
-        all_extracted_products, primary_generic_name, _recent_cutoff(), existing_brands)
+        all_extracted_products, primary_generic_name, _recent_cutoff(), existing_brands,
+        skip_if_over=None if has_originator else 10)
     emit(84, "仿制药：CDE 说明书")
     _enrich_generic_manuals(all_extracted_products)
 
