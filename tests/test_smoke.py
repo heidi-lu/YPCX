@@ -2236,7 +2236,7 @@ def test_variant_normalized_name_uses_unicode_radical_table():
     assert variant_normalized_name("㬵") == "胶"
 
 
-def test_manual_supplement_ignores_baike_and_39_indications(monkeypatch):
+def test_manual_supplement_uses_baike_as_last_indication_fallback(monkeypatch):
     import agent
 
     prod = {
@@ -2255,8 +2255,26 @@ def test_manual_supplement_ignores_baike_and_39_indications(monkeypatch):
     agent._supplement_public_sources([prod])
     assert prod["brand_name"] == "测试商品"
     assert prod["china_approval_date"] == "2020-01"
-    assert prod["indications"] == []
+    assert [i["indication_short"] for i in prod["indications"]] == ["肺癌"]
     assert prod["manual_url"] == ""
+
+
+def test_manual_supplement_keeps_baike_phrase_when_parser_cannot_split(monkeypatch):
+    import agent
+
+    prod = {
+        "generic_name": "富马酸丙酚替诺福韦", "brand_name": "", "manufacturer": "测试厂家",
+        "china_approval_date": "", "indications": [], "manual_url": "",
+    }
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
+    monkeypatch.setattr(agent.baike_source, "fetch_drug", lambda *a, **k: {
+        "indications": ["慢性乙型肝炎病毒（HBV）感染的抗病毒治疗"],
+    })
+    monkeypatch.setattr(agent.ypk39_source, "fetch", lambda *a, **k: None)
+    agent._supplement_public_sources([prod])
+    assert [i["indication_short"] for i in prod["indications"]] == ["慢性乙型肝炎病毒感染"]
+    assert prod["indications"][0]["indication_full"] == "慢性乙型肝炎病毒（HBV）感染的抗病毒治疗"
 
 
 def test_manual_supplement_accepts_dxy_indications(monkeypatch):

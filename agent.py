@@ -2544,12 +2544,32 @@ def _merge_indications_from_text(prod: dict, text: str, usage: str = "") -> None
     _set_product_dosage(prod, usage)
 
 
+def _merge_baike_indications(prod: dict, indications: list) -> None:
+    """百科是适应症的最后兜底：先按病名切分，切不出来时保留原句并抽短名。"""
+    texts = [str(item).strip() for item in (indications or []) if str(item).strip()]
+    if not texts or _has_valid_indications(prod):
+        return
+    _merge_indications_from_text(prod, "；".join(texts))
+    if _has_valid_indications(prod):
+        return
+    for text in texts:
+        short = disease_short_from_full(text)
+        if not short or not is_complete_indication_text(short):
+            continue
+        prod.setdefault("indications", []).append({
+            "indication_short": short,
+            "indication_full": text,
+            "approval_country": "中国",
+            "approval_date": "",
+        })
+        return
+
+
 def _supplement_public_sources(products: list[dict]) -> int:
-    """说明书补充链：CDE → 用药助手 → 百度百科 → 39 药品通。
+    """说明书补充链：CDE → 用药助手 → 百度百科（适应症最后兜底）；39 不参与适应症。
 
     只给没有医保局材料或材料不完整的行补；完整档带 _skip_manual，不进来。
-    已有字段不覆盖，只补空；适应症只从 CDE 说明书 / 丁香用药助手解析，
-    百科和 39 只补说明书链接、厂家、商品名等，不参与适应症解析。
+    已有字段不覆盖，只补空；适应症顺序是 CDE 说明书 → 丁香用药助手 → 百度百科。
     """
     filled = 0
     for prod in products or []:
@@ -2623,7 +2643,11 @@ def _supplement_public_sources(products: list[dict]) -> int:
                     prod["brand_name"] = _clean_web_brand(str(found.get("brand_cn") or ""), generic)
                 if not str(prod.get("china_approval_date") or "").strip() and found.get("china_approval_date"):
                     prod["china_approval_date"] = _validate_web_date(str(found.get("china_approval_date") or ""))
-                # 适应症只允许用 CDE 说明书 / 丁香用药助手解析，不用百科。
+                # 适应症最后兜底：CDE / 丁香都没有时才用百科。
+                if not _has_valid_indications(prod) and found.get("indications"):
+                    _merge_baike_indications(prod, found.get("indications") or [])
+                    logger.info("🌐 [百科兜底] 补适应症: %s / %s -> %d 条",
+                                generic, variant, len(prod.get("indications") or []))
                 break
         except Exception as exc:  # noqa: BLE001
             logger.warning("🌐 [百科补充] %s 失败: %s", generic, exc)
@@ -3114,7 +3138,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     if incomplete_products:
         emit(85, "补厂家官网说明书")
         _fill_manual_from_pdf(incomplete_products)
-        emit(85, "补充说明书（CDE/用药助手/百科/39）")
+        emit(85, "补充说明书（CDE/用药助手/百科）")
         _supplement_public_sources(incomplete_products)
 
     # ================= 第二步之后：网搜查漏补缺 =================
