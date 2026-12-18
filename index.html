@@ -483,6 +483,8 @@
                 let doneCount = 0;
                 // 当前查询批次（行带 _batch，导出只导这一批）
                 let currentBatchId = "";
+                // 全局搜索前的当前视图（查询结果/全库），清空搜索时恢复
+                let searchBackup = null;
                 const queriedNames = ref([]);
                 const nameNotice = ref([]);
                 const currentUser = ref(null);
@@ -700,8 +702,9 @@
                     loading.value = true; progressItems.value = [];
                     genericsNotices.value = [];
                     // 本次查询结果：在库行由后端 cached 事件返回，新行由 done 事件返回
-                    // 表格始终保留全部在库行，查询结果再叠加（新行/已有行会按 rowKey 去重）
-                    tableData.value = [...libraryRows.value];
+                    searchBackup = null;
+                    globalSearch.value = "";
+                    tableData.value = [];
                     if (table) table.setData(tableData.value);
                     // 本次查询批次：行打 _batch，导出只导这一批，避免把上一批的药带出去
                     currentBatchId = String(Date.now());
@@ -976,7 +979,42 @@
 
                 const onGlobalSearch = (val) => {
                     globalSearch.value = val;
-                    applyFilters();
+                    if (!table) return;
+                    const q = String(val || "").trim().toLowerCase();
+                    if (!q) {
+                        if (searchBackup) {
+                            tableData.value = searchBackup.rows;
+                            currentBatchId = searchBackup.batchId;
+                            searchBackup = null;
+                            table.setSort([]);
+                            table.setData(tableData.value).then(() => {
+                                applyFilters();
+                                table.redraw();
+                            });
+                        } else {
+                            applyFilters();
+                        }
+                        return;
+                    }
+                    if (!searchBackup) {
+                        searchBackup = {
+                            rows: tableData.value.map((row) => ({ ...row })),
+                            batchId: currentBatchId,
+                        };
+                    }
+                    currentBatchId = "";
+                    // 全局搜索按全部已入库数据搜；查药品、适应症、厂家等任意字段
+                    const matched = libraryRows.value.filter((row) =>
+                        Object.values(row || {}).some(
+                            (v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)
+                        )
+                    );
+                    tableData.value = matched;
+                    table.setSort([]);
+                    table.setData(tableData.value).then(() => {
+                        applyFilters();
+                        table.redraw();
+                    });
                 };
 
                 onMounted(async () => {

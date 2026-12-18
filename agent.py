@@ -1657,30 +1657,52 @@ def _fetch_vendor_manual(prod: dict) -> tuple[str, dict, bytes]:
 
 
 def _fill_manual_links(products: list[dict]) -> None:
-    """补说明书链接：CDE（官方申报）> 厂家官网 PDF；不再用 39 的说明书。"""
+    """补说明书链接：官网 PDF > CDE > 丁香；39 不再提供说明书链接。"""
     vendor_budget = _VENDOR_MAX_PER_QUERY
     for prod in products:
         generic = str(prod.get("generic_name") or "").strip()
         manufacturer = str(prod.get("manufacturer") or "").strip()
         if not generic:
             continue
-        try:
-            found = cde_source.fetch_manual_link(generic, manufacturer)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("📘 [CDE] %s 说明书链接查询异常: %s", generic, exc)
-            found = None
+        existing = str(prod.get("manual_url") or "").strip()
+        existing_source = str(prod.get("manual_source") or "").strip()
         url = ""
-        if found:
-            url = found.get("pdf_rel") or found.get("detail_url", "")
-        # 官网 PDF：能证明是这家企业的才用（老药/新仿制常常没有 CDE 记录）
-        if not url and not prod.get("_skip_manual") and vendor_budget > 0:
+        # 1) 厂家/官网 PDF：能证明是这家企业的才用
+        if existing_source != "vendor" and vendor_budget > 0:
             vendor_url, identity, _pdf = _fetch_vendor_manual(prod)
             if vendor_url:
                 url = vendor_url
+                prod["manual_source"] = "vendor"
                 vendor_budget -= 1
                 # 境内批件常常没登商品名，官网说明书里写了就补上
                 if not str(prod.get("brand_name") or "").strip() and identity.get("brand"):
                     prod["brand_name"] = _clean_brand_name(identity["brand"]) or ""
+        # 2) CDE
+        found = None
+        if not url and existing_source not in ("cde", "dxy") and existing:
+            url = existing
+        if not url:
+            try:
+                found = cde_source.fetch_manual_link(generic, manufacturer)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("📘 [CDE] %s 说明书链接查询异常: %s", generic, exc)
+                found = None
+            if found:
+                url = found.get("pdf_rel") or found.get("detail_url", "")
+                prod["manual_source"] = "cde"
+        # 3) 丁香用药助手
+        if not url:
+            try:
+                hit = dxy_source.search(generic, manufacturer)
+                if not hit:
+                    brand = str(prod.get("brand_name") or "").strip()
+                    if brand:
+                        hit = dxy_source.search(brand, manufacturer)
+                if hit and hit.get("url"):
+                    url = str(hit["url"])
+                    prod["manual_source"] = "dxy"
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("💊 [丁香] %s 说明书链接查询异常: %s", generic, exc)
         if url:
             prod["manual_url"] = url
             if found:
@@ -1954,6 +1976,7 @@ def _collect_web_indications(generic_name: str, extra_material: str = "") -> dic
 _NOTE_LISTING_APPROX = "上市时间可能早于本条返回时间"
 _NOTE_OLD_ORIGINATOR = "该药品上市时间较早，仅返回进口原研药信息"
 _NOTE_OLD_GENERIC = "该药品上市时间较早，仅有网搜信息，上市时间待核实"
+_NOTE_OLD_DRUG = "该药品上市时间较早，可查询信息较少，注意甄别"
 
 
 def _validate_web_date(value: str) -> str:
@@ -2390,6 +2413,7 @@ def _enrich_generic_manuals(products: list[dict]) -> None:
                 found = {}
             if found:
                 prod["manual_url"] = found.get("pdf_rel") or found.get("detail_url", "")
+                prod["manual_source"] = "cde"
                 local_path = str(found.get("local_path") or "")
                 if local_path and os.path.isfile(local_path) and not prod.get("indications"):
                     try:
@@ -2464,6 +2488,7 @@ def _fill_manual_from_pdf(products: list[dict]) -> int:
         budget -= 1
         filled += 1
         prod["manual_url"] = url
+        prod["manual_source"] = "vendor"
         if not str(prod.get("brand_name") or "").strip() and identity.get("brand"):
             prod["brand_name"] = _clean_brand_name(identity["brand"]) or ""
         if not str(prod.get("manufacturer") or "").strip() and identity.get("company"):
@@ -2592,6 +2617,7 @@ def _supplement_public_sources(products: list[dict]) -> int:
                 found = {}
             if found:
                 prod["manual_url"] = found.get("pdf_rel") or found.get("detail_url", "")
+                prod["manual_source"] = "cde"
                 local_path = str(found.get("local_path") or "")
                 if local_path and os.path.isfile(local_path):
                     try:
@@ -2701,6 +2727,52 @@ def _lookup_nmpa(name: str) -> tuple[dict, str]:
     return hit or {}, tried
 
 
+def _old_drug_year(nmpa: dict, products: list[dict]) -> int:
+    years = []
+    reg_no = str((nmpa or {}).get("reg_no") or "")
+    if reg_no:
+        year = nmpa_source._reg_year(reg_no)
+        if year:
+            years.append(year)
+    for prod in products or []:
+        m = re.search(r"(\d{4})", str(prod.get("china_approval_date") or ""))
+        if m:
+            years.append(int(m.group(1)))
+    return min(years) if years else 0
+
+
+def _apply_old_drug_rule(products: list[dict], nmpa: dict, domestic_total: int) -> bool:
+    """同时满足：无 PDF/PPT（调用方保证）+ 注册年份 < 2018 + 境内厂家 ≥ 10。"""
+    if int(domestic_total or 0) < 10:
+        return False
+    earliest = _old_drug_year(nmpa, products)
+    if not earliest or earliest >= 2018:
+        return False
+    domestic = [
+        p for p in products
+        if p.get("origin_type") != "原研" and p.get("_from_nmpa")
+    ]
+    domestic.sort(key=lambda p: (
+        re.search(r"(\d{4})", str(p.get("china_approval_date") or "")).group(1)
+        if re.search(r"(\d{4})", str(p.get("china_approval_date") or "")) else "9999",
+        str(p.get("manufacturer") or ""),
+    ))
+    keep = {id(p) for p in domestic[:3]}
+    kept = [
+        p for p in products
+        if not (p.get("origin_type") != "原研" and p.get("_from_nmpa"))
+        or id(p) in keep
+    ]
+    products[:] = kept
+    for prod in products:
+        note = str(prod.get("data_note") or "").strip()
+        if _NOTE_OLD_DRUG not in note:
+            prod["data_note"] = f"{note}；{_NOTE_OLD_DRUG}" if note else _NOTE_OLD_DRUG
+    logger.info("📄 [老药线] 最早注册年份 %s、境内 %s 家、无 PDF/PPT → 老药标签，境内保留 3 家",
+                earliest, domestic_total)
+    return True
+
+
 def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dict:
     """没有医保局申报材料的老药：NMPA 建档 → 官网说明书 → 解析 → 其余留空。
 
@@ -2779,6 +2851,10 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
         finally:
             for ind, original in restored:
                 ind["indication_full"] = original
+    old_drug = _apply_old_drug_rule(products, nmpa, int(info.get("total") or 0))
+    if old_drug:
+        info["added"] = max(0, len([p for p in products if p.get("_from_nmpa") and p.get("origin_type") != "原研"]))
+        info["truncated"] = True
     logger.info("📄 %s 老药线建档完成：%d 行（仿制药共 %d 家）",
                 generic_name, len(products), info["total"])
     return {
@@ -2798,6 +2874,12 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
 
     # 药名按原样用；只有原名在医保局/NMPA 查不到时，才用「编码层归一」的名字再试
     drug_name = str(drug_name or "").strip()
+
+    # NMPA 是第一步：先拿官方商品名/持有人/剂型/规格，后面所有来源都围绕它校正
+    emit(5, "NMPA 查询")
+    _lookup_nmpa(drug_name)
+    if cde_source.browser_error():
+        raise RuntimeError(cde_source.browser_error())
 
     emit(10, "获取医保局文件")
     files_list = scheduler.get_or_fetch("nhsa_pdf", drug_name, lambda dn, fg, ek: find_drug_files(dn)) or []
@@ -3378,9 +3460,13 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
 
 def fetch_new_drug(drug_name: str, progress_callback=None, known_indications: list[dict] | None = None) -> dict:
     """对外入口：标记当前药品，保证搜索/LLM 用量能归到药名下。"""
+    cde_source.clear_browser_error()
     token = usage_store.set_drug(drug_name)
     try:
-        return _fetch_new_drug_impl(drug_name, progress_callback, known_indications)
+        data = _fetch_new_drug_impl(drug_name, progress_callback, known_indications)
+        if cde_source.browser_error():
+            raise RuntimeError(cde_source.browser_error())
+        return data
     finally:
         usage_store.reset_drug(token)
 

@@ -1751,6 +1751,34 @@ def test_legacy_drug_builds_from_nmpa_then_manual(monkeypatch):
     assert generics["indications"][0]["dosage_full"].startswith("每次40mg")
 
 
+def test_old_drug_rule_requires_all_three_and_keeps_three_generics():
+    import agent
+
+    nmpa = {"reg_no": "国药准字H19990101", "found": True}
+    products = [
+        {
+            "generic_name": "测试药", "manufacturer": f"厂家{i}",
+            "origin_type": "仿制", "_from_nmpa": True,
+            "china_approval_date": f"{1999 + i}年",
+        }
+        for i in range(5)
+    ]
+    assert agent._apply_old_drug_rule(products, nmpa, 10) is True
+    assert len(products) == 3
+    assert all(p["data_note"] == agent._NOTE_OLD_DRUG for p in products)
+
+    products2 = [
+        {
+            "generic_name": "测试药", "manufacturer": f"厂家{i}",
+            "origin_type": "仿制", "_from_nmpa": True,
+            "china_approval_date": f"{1999 + i}年",
+        }
+        for i in range(5)
+    ]
+    assert agent._apply_old_drug_rule(products2, nmpa, 9) is False
+    assert len(products2) == 5
+
+
 def test_flatten_keeps_rows_without_indications():
     """老药线说明书没拿到时，产品行要照常出（适应症留空），不能变成「未查到」。"""
     from main import flatten_to_rows
@@ -2296,12 +2324,27 @@ def test_manual_supplement_accepts_dxy_indications(monkeypatch):
     assert all(i["dosage_full"] == "每日一次" for i in prod["indications"])
 
 
-def test_manual_links_cde_even_for_complete_pdf_rows(monkeypatch):
+def test_manual_links_prefer_vendor_pdf(monkeypatch):
     import agent
 
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("/manual/vendor1", {}, b""))
     monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {
         "pdf_rel": "/manual/cde1", "detail_url": "https://cde.example/detail",
     })
+    prod = {"generic_name": "测试药", "manufacturer": "测试厂家"}
+    agent._fill_manual_links([prod])
+    assert prod["manual_url"] == "/manual/vendor1"
+    assert prod["manual_source"] == "vendor"
+
+
+def test_manual_links_cde_fallback_when_no_vendor(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("", {}, b""))
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {
+        "pdf_rel": "/manual/cde1", "detail_url": "https://cde.example/detail",
+    })
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
     prod = {"generic_name": "测试药", "manufacturer": "测试厂家", "_skip_manual": True}
     agent._fill_manual_links([prod])
     assert prod["manual_url"] == "/manual/cde1"
@@ -2312,12 +2355,27 @@ def test_manual_links_ignore_39_manual(monkeypatch):
 
     monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
     monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("", {}, b""))
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
     prod = {
         "generic_name": "测试药", "manufacturer": "测试厂家",
         "_ypk_manual": {"url": "https://ypk.39.net/123/manual", "manufacturer": "测试厂家"},
     }
     agent._fill_manual_links([prod])
     assert prod.get("manual_url", "") == ""
+
+
+def test_manual_links_dxy_fallback(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("", {}, b""))
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: {
+        "url": "https://drugs.dxy.cn/pc/drug/test",
+    })
+    prod = {"generic_name": "测试药", "manufacturer": "测试厂家"}
+    agent._fill_manual_links([prod])
+    assert prod["manual_url"] == "https://drugs.dxy.cn/pc/drug/test"
+    assert prod["manual_source"] == "dxy"
 
 
 def test_create_drug_merges_specs_for_same_indication(client):

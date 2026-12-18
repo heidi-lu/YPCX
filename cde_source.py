@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import atexit
+import glob
 import hashlib
 import json
 import logging
@@ -42,27 +43,61 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(BASE_DIR, "snapshots", "cde")
 MANUAL_DIR = os.path.join(BASE_DIR, "data", "manuals")
 
+CHROME_CANDIDATES = (
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+)
 EDGE_CANDIDATES = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
 
-# 进程级开关：Edge 起不来就整个查询期间不再尝试，避免每个产品都卡一遍
-_disabled_reason = ""
 _browser = None
+_browser_error = ""
+BROWSER_ERROR_MESSAGE = "浏览器失败，请稍后重试"
 
 
-def _edge_path() -> str:
+class BrowserError(RuntimeError):
+    """浏览器无法启动/崩溃；调用方必须把它当查询失败，不能当“没查到”。"""
+
+
+def _browser_paths() -> list[str]:
+    paths: list[str] = []
+    env_path = os.getenv("DSH_BROWSER_PATH", "").strip()
+    if env_path and os.path.exists(env_path):
+        paths.append(env_path)
+    # Playwright 安装的 Chromium（优先，独立于用户日常浏览器）
+    playwright_globs = (
+        os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright\chromium-*\chrome-win64\chrome.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright\chromium-*\chrome-win\chrome.exe"),
+        os.path.expandvars(r"%USERPROFILE%\AppData\Local\ms-playwright\chromium-*\chrome-win64\chrome.exe"),
+        os.path.expandvars(r"%USERPROFILE%\AppData\Local\ms-playwright\chromium-*\chrome-win\chrome.exe"),
+    )
+    for pattern in playwright_globs:
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            paths.append(matches[-1])
+    for path in CHROME_CANDIDATES:
+        if os.path.exists(path):
+            paths.append(path)
     for path in EDGE_CANDIDATES:
         if os.path.exists(path):
-            return path
-    return ""
+            paths.append(path)
+    # 同名去重，保持优先级
+    return list(dict.fromkeys(paths))
+
+
+def _browser_path() -> str:
+    paths = _browser_paths()
+    return paths[0] if paths else ""
 
 
 class _Browser:
     """一个只做「打开页面 + 执行 JS」的最小 CDP 客户端。"""
 
-    def __init__(self, port: int | None = None):
+    def __init__(self, path: str = "", port: int | None = None):
+        self.browser_path = path
         self.port = port or random.randint(9400, 9800)
         self.proc = None
         self.ws = None
@@ -71,18 +106,26 @@ class _Browser:
     def start(self) -> bool:
         if wsc is None:
             return False
-        edge = _edge_path()
-        if not edge:
+        browser_path = self.browser_path or _browser_path()
+        if not browser_path:
             return False
         # 持久化配置目录：登录态（比如用药助手）能跨进程保留，不用每次登录
-        profile = os.getenv("DSH_EDGE_PROFILE") or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), ".edge-profile")
+        default_profile = (
+            ".browser-profile"
+            if os.path.normcase(browser_path).find("ms-playwright") >= 0
+            else ".edge-profile"
+        )
+        profile = (
+            os.getenv("DSH_BROWSER_PROFILE")
+            or (os.getenv("DSH_EDGE_PROFILE") if default_profile == ".edge-profile" else "")
+            or os.path.join(os.path.dirname(os.path.abspath(__file__)), default_profile)
+        )
         os.makedirs(profile, exist_ok=True)
         # DSH_EDGE_VISIBLE=1 时把窗口放到屏幕里（登录/过验证码时需要人看着）
         visible = os.getenv("DSH_EDGE_VISIBLE", "").strip() in ("1", "true", "yes")
         pos = "200,120" if visible else "-2400,-2400"
         self.proc = subprocess.Popen(
-            [edge, "--disable-gpu", "--no-first-run", f"--window-position={pos}",
+            [browser_path, "--disable-gpu", "--no-first-run", f"--window-position={pos}",
              "--window-size=1280,900", f"--user-data-dir={profile}",
              f"--remote-debugging-port={self.port}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -163,8 +206,8 @@ class _Browser:
 
 
 def _get_browser() -> _Browser | None:
-    global _browser, _disabled_reason
-    if _disabled_reason:
+    global _browser, _browser_error
+    if _browser_error:
         return None
     if (
         _browser is not None
@@ -176,21 +219,45 @@ def _get_browser() -> _Browser | None:
     # 浏览器进程没了就重新起一个；常驻复用，不再每个查询都关
     if _browser is not None:
         _browser = None
-    browser = _Browser()
-    if not browser.start():
-        _disabled_reason = "Edge 启动失败或未安装"
-        logger.warning("📘 [CDE] 浏览器启动失败，本次查询跳过说明书链接")
-        return None
-    _browser = browser
-    return _browser
+    for path in _browser_paths():
+        for attempt in range(2):
+            browser = _Browser(path)
+            if browser.start():
+                _browser = browser
+                _browser_error = ""
+                return _browser
+            browser.stop()
+            logger.warning("📘 [CDE] 浏览器启动失败（%s），第 %d 次重试", path, attempt + 1)
+            time.sleep(1)
+    _browser_error = BROWSER_ERROR_MESSAGE
+    logger.error("📘 [CDE] 浏览器启动失败，本次查询按失败处理")
+    return None
+
+
+def browser_error() -> str:
+    return _browser_error
+
+
+def clear_browser_error() -> None:
+    global _browser_error
+    _browser_error = ""
+
+
+def ensure_browser() -> _Browser:
+    """供需要浏览器的查询入口主动检查；失败抛 BrowserError。"""
+    browser = _get_browser()
+    if browser is None:
+        raise BrowserError(_browser_error or BROWSER_ERROR_MESSAGE)
+    return browser
 
 
 def close() -> None:
     """关闭常驻浏览器；只在服务退出/手工命令结束时调用，不在每次查询后调用。"""
-    global _browser
+    global _browser, _browser_error
     if _browser is not None:
         _browser.stop()
         _browser = None
+    _browser_error = ""
 
 
 atexit.register(close)

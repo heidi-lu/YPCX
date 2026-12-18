@@ -25,8 +25,8 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
 - **管理员日志页**：今日概览、近 7 天趋势、用户明细、告警、日志筛选
 - **无草稿**：查询结果不回写数据库；点“入库”才写 `APPROVED`
 - **已在库增量查询**：先返回在库数据，再查 NMPA 新厂家/新产品、原研新适应症
-- **全局查询队列 + 浏览器常驻**：多人同时查询不会互相抢 Edge，浏览器正常关闭不再反复弹“还原页面”
-- **多源补充链**：厂家官网说明书 → CDE → 用药助手 → 百度百科（适应症最后兜底）；39 不再提供说明书链接
+- **全局查询队列 + 浏览器常驻**：多人同时查询不会互相抢浏览器；浏览器启动失败会明确报错，不再当成“没查到”
+- **多源补充链**：官网 PDF → CDE → 丁香用药助手；百度百科只做适应症最后兜底，39 不再提供说明书链接
 - **日期校验**：上市时间、批准年份、适应症获批时间、进医保年份互相校验
 - **市场情报模块**：文章/链接解析销售额，人工确认后入库（共用登录与审计）
 
@@ -79,9 +79,9 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
 
 - 默认全局同一时间只跑 1 个药的外部查询（`QUERY_GLOBAL_CONCURRENCY`）
 - 每个查询进度会显示“排队中”
-- Edge 浏览器后端常驻复用，不再每查一次药就强制结束
-- 关闭浏览器时优先发 CDP `Browser.close`，减少“Microsoft Edge 意外关闭”的恢复提示
-- 浏览器启动、登录态（`.edge-profile`）都只在本机，属于本地运行环境，不入库
+- Playwright Chromium 为主、Edge 为备用，后端常驻复用
+- 浏览器启动失败自动重试一次；仍失败时提示“浏览器失败，请稍后重试”，不继续生成空结果
+- 浏览器启动、登录态（`.browser-profile` / `.edge-profile`）只在本机，属于本地运行环境，不入库
 
 ### 账号、权限与日志
 
@@ -109,8 +109,8 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
 - 适应症简称/分型由 think 模型归一，代码里不写死映射字典
 - 原研/仿制：PDF 的注册分类优先；没有 PDF 时 NMPA 只看境外最早，不再用境内最早推原研；没有境外记录则走 PDF/PPT/CDE/网搜
 - 仿制药与原研适应症一致时保留真实适应症并加备注，不再使用「和原研药一致」占位符
-- 说明书从 CDE 详情页下载到本地，系统链接 `/manual/{acceptid}`（需登录）；
-  Excel 导出会写成绝对地址；有医保局 PDF/PPT 的行也补 CDE 说明书链接；下载失败保留 CDE 来源页
+- 说明书链接顺序：官网 PDF → CDE → 丁香；官网 PDF 需通过通用名/商品名/厂家身份校验；
+  CDE 说明书下载到本地，系统链接 `/manual/{acceptid}`（需登录）；Excel 导出会写成绝对地址
 - 外部来源字段必须留来源 URL；查不到就留空，不编造
 - 页面编码层做 Unicode 部首等价归一（`⻙→韦`、`⻢→马` 等），表来自 Unicode 官方数据，不是手写字库
 
@@ -170,14 +170,14 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 百度百科 / 39药品�
   认证 / 权限 / 审计 / 查询队列 / 市场 API
         ├── Agent 管线：NMPA / 医保局 / CDE / 官网 / 百科 / 39 / 兔灵
         ├── SQLite：drugs / users / user_sessions / audit_logs / usage
-        ├── 文件：data/manuals、snapshots、logs、.edge-profile、.env
-        └── Edge（CDP 常驻复用）
+        ├── 文件：data/manuals、snapshots、logs、.browser-profile、.edge-profile、.env
+        └── Playwright Chromium / Edge（CDP 常驻复用）
                  │ HTTPS / API
                  ▼
         外部数据源、LLM、搜索 API
 ```
 
-技术栈：FastAPI、SQLAlchemy、SQLite、SSE、Vue 3 / Element Plus、PyMuPDF、Edge CDP。
+技术栈：FastAPI、SQLAlchemy、SQLite、SSE、Vue 3 / Element Plus、PyMuPDF、Playwright Chromium / Edge CDP。
 
 > 当前部署形态：本机 Windows 服务 + 局域网浏览器访问。后续可以整体迁到服务器，架构不变；
 > 浏览器自动化仍建议放在有桌面会话的 Windows 主机上。
@@ -189,6 +189,7 @@ cd C:\Users\JKT-092\YPCX
 $env:PYTHONUTF8='1'
 
 .\venv\Scripts\python.exe scripts\manage_users.py create-admin --username admin --password "至少8位密码"
+.\venv\Scripts\python.exe -m playwright install chromium
 .\venv\Scripts\python.exe dev_server.py main:app 8000
 ```
 
@@ -280,7 +281,7 @@ copy .env.example .env
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试：`ruff` 全过，`pytest` 166 个测试全过。
+当前测试：`ruff` 全过，`pytest` 169 个测试全过。
 
 CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行 ruff + pytest。
 
@@ -292,7 +293,7 @@ auth.py                 密码哈希、会话、权限依赖、审计写入
 auth_routes.py          登录/账号管理/管理员日志接口
 agent.py                药品抽取与增量更新主流程
 nmpa_source.py          NMPA 境外/境内查询
-cde_source.py           CDE 说明书 + Edge CDP 浏览器驱动
+cde_source.py           CDE 说明书 + Playwright Chromium / Edge CDP 浏览器驱动
 browser_search.py       真浏览器搜 Bing（说明书发现）
 catalog_source.py       中国上市药品目录集
 dxy_source.py           丁香园用药助手
@@ -316,8 +317,8 @@ tests/                  离线测试
 
 ## 已知限制
 
-- **运行环境**：浏览器自动化依赖 Windows + Edge + 桌面会话；纯 Linux 服务器需要重新适配
-- **浏览器代理**：NMPA/CDE/用药助手等共享一个 `.edge-profile`，需要在本机维护登录态
+- **运行环境**：浏览器自动化依赖 Windows + Chromium/Edge + 桌面会话；纯 Linux 服务器需要重新适配
+- **浏览器代理**：NMPA/CDE/用药助手共享浏览器；`Playwright Chromium` 用 `.browser-profile`，Edge 备用时用 `.edge-profile`，需要在本机维护登录态
 - **SQLite**：单进程单机使用；多进程写入需要额外并发控制
 - **局域网安全**：当前默认 HTTP；正式多机使用建议加 Caddy/Nginx HTTPS 反向代理和防火墙限制
 - **前端依赖**：页面仍从 `unpkg.com` 引入 Vue / Element Plus / Tabulator / XLSX，弱网或外网受限时首屏会变慢；后续应本地化这些静态资源
