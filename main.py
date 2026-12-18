@@ -1708,7 +1708,8 @@ def update_drug(drug_id: int, payload: dict, request: Request, db: Session = Dep
         raise HTTPException(status_code=404, detail="药品不存在")
     was_approved = row.status == "APPROVED"
     before = _drug_to_dict(row)
-    allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"} - LOCKED_EDIT_FIELDS
+    locked = set() if current_user.role == "admin" else LOCKED_EDIT_FIELDS
+    allowed = {c.name for c in Drug.__table__.columns} - {"id", "created_at", "updated_at"} - locked
     for key, value in (payload or {}).items():
         if key in allowed:
             setattr(row, key, value)
@@ -1724,6 +1725,27 @@ def update_drug(drug_id: int, payload: dict, request: Request, db: Session = Dep
         message=f"修改药品 {row.generic_name}",
     )
     return _drug_to_dict(row)
+
+
+@app.delete("/drugs/{drug_id}")
+def delete_drug(drug_id: int, request: Request, db: Session = Depends(get_db),
+                current_user=Depends(require_user)):
+    row = db.query(Drug).filter(Drug.id == drug_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="药品不存在")
+    if row.status == "APPROVED" and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="普通用户不能删除已入库数据")
+    before = _drug_to_dict(row)
+    drug_name = row.generic_name
+    db.delete(row)
+    db.commit()
+    write_audit(
+        "drug_delete", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", resource_id=str(drug_id), drug_name=drug_name,
+        row_count=1, before=before,
+        message=f"删除药品 {drug_name}（状态 {before.get('status', '')}）",
+    )
+    return {"deleted": drug_id}
 
 def _drug_to_dict(d: Drug) -> dict: 
     result = {}

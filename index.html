@@ -238,7 +238,7 @@
                     <div class="progress-item-head">
                         <span>{{ item.drug }}</span>
                         <span style="display:flex; align-items:center; gap:8px;">
-                            <el-button v-if="item.status === 'success' || item.status === 'cached'" size="small" type="success" plain @click="approveDrug(item.drug)" style="height:24px; padding:0 8px;">入库</el-button>
+                            <el-button v-if="item.status === 'success'" size="small" type="success" plain @click="approveDrug(item.drug)" style="height:24px; padding:0 8px;">入库</el-button>
                             <span :class="['badge', 'badge-' + item.status]">{{ statusLabel(item.status) }}</span>
                         </span>
                     </div>
@@ -277,7 +277,7 @@
         <el-drawer v-model="drawerVisible" :title="editForm.id ? '✏️ 人工补全药品信息' : '➕ 新增药品数据'" size="600px" :close-on-click-modal="false">
             <el-form :model="editForm" label-width="120px" style="padding-right: 20px;">
                 <el-form-item label="通用名">
-                    <el-input v-model="editForm.generic_name" :disabled="!!editForm.id" placeholder="必填"></el-input>
+                    <el-input v-model="editForm.generic_name" :disabled="!!editForm.id && !isAdmin" placeholder="必填"></el-input>
                 </el-form-item>
                 <el-form-item label="商品名"><el-input v-model="editForm.brand_name"></el-input></el-form-item>
                 <el-form-item label="厂家"><el-input v-model="editForm.manufacturer"></el-input></el-form-item>
@@ -289,24 +289,25 @@
                 </el-form-item>
                 <el-form-item label="适应症简称"><el-input v-model="editForm.indication_short" placeholder="最简病名，如 肺癌"></el-input></el-form-item>
                 <el-form-item label="适应症分型"><el-input v-model="editForm.indication_subtype" placeholder="细分，如 非小细胞肺癌 / 术前"></el-input></el-form-item>
-                <el-form-item label="适应症全称"><el-input type="textarea" v-model="editForm.indication_full" :rows="3" disabled></el-input></el-form-item>
-                <el-form-item label="药品上市时间"><el-input v-model="editForm.china_approval_date" disabled></el-input></el-form-item>
+                <el-form-item label="适应症全称"><el-input type="textarea" v-model="editForm.indication_full" :rows="3" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="药品上市时间"><el-input v-model="editForm.china_approval_date" :disabled="!isAdmin"></el-input></el-form-item>
                 <el-form-item label="适应症获批时间"><el-input v-model="editForm.indication_approval_date" placeholder="YYYY-MM"></el-input></el-form-item>
-                <el-form-item label="药品进医保时间"><el-input v-model="editForm.drug_insurance_date" disabled></el-input></el-form-item>
-                <el-form-item label="适应症进医保时间"><el-input v-model="editForm.insurance_status_text" disabled></el-input></el-form-item>
-                <el-form-item label="指南名称"><el-input v-model="editForm.guideline_name" disabled></el-input></el-form-item>
-                <el-form-item label="指南提及"><el-input type="textarea" v-model="editForm.guideline_recommendation" :rows="3" disabled></el-input></el-form-item>
-                <el-form-item label="医保局PDF"><el-input v-model="editForm.nhsa_pdf_url" disabled></el-input></el-form-item>
-                <el-form-item label="PPT摘要"><el-input v-model="editForm.nhsa_ppt_url" disabled></el-input></el-form-item>
+                <el-form-item label="药品进医保时间"><el-input v-model="editForm.drug_insurance_date" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="适应症进医保时间"><el-input v-model="editForm.insurance_status_text" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="指南名称"><el-input v-model="editForm.guideline_name" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="指南提及"><el-input type="textarea" v-model="editForm.guideline_recommendation" :rows="3" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="医保局PDF"><el-input v-model="editForm.nhsa_pdf_url" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="PPT摘要"><el-input v-model="editForm.nhsa_ppt_url" :disabled="!isAdmin"></el-input></el-form-item>
                 <el-form-item label="说明书链接">
-                    <el-input v-model="editForm.manual_url" disabled></el-input>
+                    <el-input v-model="editForm.manual_url" :disabled="!isAdmin"></el-input>
                     <a v-if="editForm.manual_url" :href="absoluteUrl(editForm.manual_url)" target="_blank" rel="noopener noreferrer" class="link-btn">打开说明书</a>
                 </el-form-item>
-                <el-form-item label="医保类别"><el-input v-model="editForm.insurance_category" disabled></el-input></el-form-item>
-                <el-form-item label="医保限制"><el-input type="textarea" v-model="editForm.insurance_restriction" :rows="3" disabled></el-input></el-form-item>
-                <el-form-item label="剂型"><el-input v-model="editForm.dosage_form" disabled></el-input></el-form-item>
-                <el-form-item label="规格"><el-input v-model="editForm.specification" disabled></el-input></el-form-item>
+                <el-form-item label="医保类别"><el-input v-model="editForm.insurance_category" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="医保限制"><el-input type="textarea" v-model="editForm.insurance_restriction" :rows="3" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="剂型"><el-input v-model="editForm.dosage_form" :disabled="!isAdmin"></el-input></el-form-item>
+                <el-form-item label="规格"><el-input v-model="editForm.specification" :disabled="!isAdmin"></el-input></el-form-item>
                 <el-form-item label="用法用量"><el-input type="textarea" v-model="editForm.dosage" :rows="3"></el-input></el-form-item>
+                <el-form-item label="备注"><el-input type="textarea" v-model="editForm.data_note" :rows="3" placeholder="例如：该药品上市时间较早，信息有缺失"></el-input></el-form-item>
                 <div style="text-align: right; margin-top: 30px;">
                     <el-button @click="drawerVisible = false" style="border-radius: 8px;">取消</el-button>
                     <el-button type="primary" @click="saveEdit" style="background: #2563eb; border-color: #2563eb; border-radius: 8px;">保存并入库</el-button>
@@ -451,10 +452,19 @@
         }
 
         function opFormatter(cell) {
-            const rowStr = JSON.stringify(cell.getRow().getData()).replace(/"/g, '&quot;');
-            return `<button class="op-btn op-approve" onclick="handleAction('approve', JSON.parse('${rowStr}'))">入库</button>
-                    <button class="op-btn op-edit" onclick="handleAction('edit', JSON.parse('${rowStr}'))">补全</button>
-                    <button class="op-btn op-reject" onclick="handleAction('reject', JSON.parse('${rowStr}'))">拒绝</button>`;
+            const row = cell.getRow().getData();
+            const rowStr = JSON.stringify(row).replace(/"/g, '&quot;');
+            const approved = String(row.status || "") === "APPROVED";
+            const admin = !!window.__ypcxIsAdmin;
+            let html = "";
+            if (!approved) {
+                html += `<button class="op-btn op-approve" onclick="handleAction('approve', JSON.parse('${rowStr}'))">入库</button>`;
+            }
+            html += `<button class="op-btn op-edit" onclick="handleAction('edit', JSON.parse('${rowStr}'))">补全</button>`;
+            if (admin || !approved) {
+                html += `<button class="op-btn op-reject" onclick="handleAction('delete', JSON.parse('${rowStr}'))">删除</button>`;
+            }
+            return html;
         }
 
         const app = createApp({
@@ -500,6 +510,7 @@
                     csrfToken = data.csrf_token || "";
                     currentUser.value = data.user;
                     isAdmin.value = data.user && data.user.role === "admin";
+                    window.__ypcxIsAdmin = !!isAdmin.value;
                     if (data.user && data.user.must_change_password) {
                         window.location.href = "/change-password";
                         return false;
@@ -840,10 +851,38 @@
                         } catch (e) {
                             ElMessage.error(`入库失败: ${e.message}`);
                         }
-                    } else if (action === "reject") {
-                        ElMessage.error(`药品 ${rowData.generic_name} 已拒绝`);
-                        rowData.status = "REJECTED";
-                        table.updateData([rowData]);
+                    } else if (action === "delete") {
+                        if (String(rowData.status || "") === "APPROVED" && !isAdmin.value) {
+                            ElMessage.error("普通用户不能删除已入库数据");
+                            return;
+                        }
+                        try {
+                            await ElMessageBox.confirm(
+                                `确定删除「${rowData.generic_name || ""}」这一行吗？`,
+                                "删除药品",
+                                { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" }
+                            );
+                        } catch { return; }
+                        try {
+                            if (rowData.id) {
+                                const res = await fetch(`${API_BASE}/drugs/${rowData.id}`, {
+                                    method: "DELETE",
+                                });
+                                if (!res.ok) throw new Error(await res.text());
+                            }
+                            const oldKey = rowKey(rowData);
+                            tableData.value = tableData.value.filter((d) => rowKey(d) !== oldKey);
+                            if (table) {
+                                table.setData(tableData.value).then(() => {
+                                    applyFilters();
+                                    table.redraw();
+                                });
+                            }
+                            if (String(rowData.status || "") === "APPROVED") fetchHistory();
+                            ElMessage.success("已删除");
+                        } catch (e) {
+                            ElMessage.error(`删除失败: ${e.message}`);
+                        }
                     }
                 };
 

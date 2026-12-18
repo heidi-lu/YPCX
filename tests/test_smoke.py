@@ -2128,6 +2128,52 @@ def test_admin_stats_and_audit(client):
     assert "items" in audit.json()
 
 
+def test_admin_can_edit_locked_and_delete_but_user_cannot_delete_approved(client):
+    import auth
+    from db import SessionLocal
+    from models import AuditLog, User, UserSession
+
+    generic = "PYTEST_ADMIN_DELETE"
+    username = "pytest_delete_user"
+    password = "pytest-pass-123"
+    uid = None
+    try:
+        row = client.post("/drugs", json={
+            "generic_name": generic, "brand_name": "测试", "manufacturer": "测试厂家",
+        }).json()
+        patched = client.patch(f"/drugs/{row['id']}", json={
+            "china_approval_date": "2020-01", "data_note": "测试备注",
+        })
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["china_approval_date"] == "2020-01"
+        assert patched.json()["data_note"] == "测试备注"
+
+        with SessionLocal() as s:
+            user = auth.create_user(
+                s, username, password, "user", must_change_password=False,
+            )
+            uid = user.id
+        c = TestClient(main.app)
+        login = c.post("/auth/login", json={"username": username, "password": password})
+        assert login.status_code == 200, login.text
+        c.headers.update({"X-CSRF-Token": login.json()["csrf_token"]})
+        denied = c.delete(f"/drugs/{row['id']}")
+        assert denied.status_code == 403
+        assert "不能删除已入库" in denied.text
+
+        deleted = client.delete(f"/drugs/{row['id']}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] == row["id"]
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name == generic).delete(synchronize_session=False)
+            if uid:
+                s.query(UserSession).filter(UserSession.user_id == uid).delete(synchronize_session=False)
+                s.query(User).filter(User.id == uid).delete(synchronize_session=False)
+            s.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+            s.commit()
+
+
 def test_library_lookup_matches_generic_or_brand():
     from db import SessionLocal
     from models import Drug
