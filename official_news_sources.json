@@ -1,0 +1,310 @@
+{
+  "葛兰素史克": {
+    "name": "葛兰素史克中国",
+    "list_url": "https://www.gsk-china.com/zh-cn/media/press-releases/?sort=rel&ps=15",
+    "domain": "gsk-china.com",
+    "aliases": ["GSK", "GlaxoSmithKline", "glaxosmithkline", "glaxo operations"],
+    "enabled": true
+  },
+  "阿斯利康": {
+    "name": "阿斯利康中国媒体中心",
+    "list_url": "https://www.astrazeneca.com.cn/zh/media.html",
+    "domain": "astrazeneca.com.cn",
+    "aliases": ["AstraZeneca"],
+    "enabled": true
+  },
+  "拜耳": {
+    "name": "拜耳中国",
+    "list_url": "https://www.bayer.com.cn/zh-cn/media/news",
+    "domain": "bayer.com.cn",
+    "aliases": ["Bayer"],
+    "enabled": true
+  },
+  "第一三共": {
+    "name": "第一三共中国",
+    "list_url": "https://www.daiichisankyo.com.cn/",
+    "domain": "daiichisankyo.com.cn",
+    "aliases": ["Daiichi Sankyo"],
+    "enabled": true
+  },
+  "默沙东": {
+    "name": "默沙东中国",
+    "list_url": "https://www.msdchina.com.cn/",
+    "domain": "msdchina.com.cn",
+    "aliases": ["MSD", "Merck Sharp"],
+    "enabled": true
+  },
+  "诺和诺德": {
+    "name": "诺和诺德中国",
+    "list_url": "https://www.novonordisk.com.cn/",
+    "domain": "novonordisk.com.cn",
+    "aliases": ["Novo Nordisk"],
+    "enabled": true
+  },
+  "辉瑞": {
+    "name": "辉瑞中国",
+    "list_url": "https://www.pfizer.com.cn/zh-hans/news/press-release",
+    "domain": "pfizer.com.cn",
+    "aliases": ["Pfizer"],
+    "enabled": true
+  },
+  "百时美施贵宝": {
+    "name": "百时美施贵宝中国",
+    "list_url": "https://www.bms.com/cn/media/press-release-listing",
+    "domain": "bms.com",
+    "aliases": ["BMS", "Bristol-Myers Squibb"],
+    "enabled": true
+  },
+  "诺华": {
+    "name": "诺华中国",
+    "list_url": "https://www.novartis.com.cn/",
+    "domain": "novartis.com.cn",
+    "aliases": ["Novartis"],
+    "enabled": true
+  },
+  "恒瑞医药": {
+    "name": "恒瑞医药",
+    "list_url": "https://www.hengrui.com/media",
+    "domain": "hengrui.com",
+    "aliases": ["恒瑞", "江苏恒瑞医药", "Hengrui"],
+    "enabled": true
+  },
+  "康方生物": {
+    "name": "康方生物",
+    "list_url": "https://www.akesobio.com/cn/about-us/milestones",
+    "domain": "akesobio.com",
+    "aliases": ["Akeso"],
+    "enabled": true
+  },
+  "百济神州": {
+    "name": "百济神州",
+    "list_url": "https://www.beonemedicines.com.cn/",
+    "domain": "beonemedicines.com.cn",
+    "aliases": ["BeiGene", "BeOne Medicines"],
+    "enabled": true
+  },
+  "信达生物": {
+    "name": "信达生物",
+    "list_url": "https://cn.innoventbio.com/",
+    "domain": "innoventbio.com",
+    "aliases": ["Innovent"],
+    "enabled": true
+  },
+  "君实生物": {
+    "name": "君实生物",
+    "list_url": "https://www.junshipharma.com/",
+    "domain": "junshipharma.com",
+    "aliases": ["Junshi"],
+    "enabled": true
+  },
+  "罗氏": {
+    "name": "罗氏中国",
+    "list_url": "https://www.roche.com.cn/zh-cn/media",
+    "domain": "roche.com.cn",
+    "aliases": ["Roche"],
+    "enabled": true
+  },
+  "礼来": {
+    "name": "礼来中国",
+    "list_url": "https://www.lilly.com.cn/zh-cn/news",
+    "domain": "lilly.com.cn",
+    "aliases": ["Eli Lilly", "Lilly"],
+    "enabled": true
+  },
+  "赛诺菲": {
+    "name": "赛诺菲中国",
+    "list_url": "https://www.sanofi.cn/zh/media",
+    "domain": "sanofi.cn",
+    "aliases": ["Sanofi"],
+    "enabled": true
+  },
+  "武田": {
+    "name": "武田中国",
+    "list_url": "https://www.takeda.com.cn/zh-cn/newsroom",
+    "domain": "takeda.com.cn",
+    "aliases": ["Takeda"],
+    "enabled": true
+  },
+  "安斯泰来": {
+    "name": "安斯泰来中国",
+    "list_url": "https://newsroom.astellas.com/zh-cn",
+    "domain": "astellas.com",
+    "aliases": ["Astellas"],
+    "enabled": true
+  },
+  "勃林格殷格翰": {
+    "name": "勃林格殷格翰中国",
+    "list_url": "https://www.boehringer-ingelheim.cn/zh/news",
+    "domain": "boehringer-ingelheim.cn",
+    "aliases": ["Boehringer Ingelheim"],
+    "enabled": true
+  },
+  "艾伯维": {
+    "name": "艾伯维中国",
+    "list_url": "https://www.abbvie.com.cn/newsroom.html",
+    "domain": "abbvie.com.cn",
+    "aliases": ["AbbVie"],
+    "enabled": true
+  },
+  "吉利德": {
+    "name": "吉利德中国",
+    "list_url": "https://www.gilead.com.cn/news-and-media",
+    "domain": "gilead.com.cn",
+    "aliases": ["Gilead"],
+    "enabled": true
+  },
+  "默克": {
+    "name": "默克中国（医药健康）",
+    "list_url": "https://www.merckgroup.com/cn-zh/news",
+    "domain": "merckgroup.com",
+    "aliases": ["Merck KGaA", "Merck Group"],
+    "enabled": true
+  },
+  "优时比": {
+    "name": "优时比中国",
+    "list_url": "https://www.ucb.com.cn/zh/media",
+    "domain": "ucb.com.cn",
+    "aliases": ["UCB"],
+    "enabled": true
+  },
+  "石药集团": {
+    "name": "石药集团",
+    "list_url": "https://www.cspc.cn/news",
+    "domain": "cspc.cn",
+    "aliases": ["CSPC"],
+    "enabled": true
+  },
+  "翰森制药": {
+    "name": "翰森制药",
+    "list_url": "https://cn.hspharm.com/news",
+    "domain": "hspharm.com",
+    "aliases": ["Hansoh"],
+    "enabled": true
+  },
+  "正大天晴": {
+    "name": "正大天晴（中国生物制药）",
+    "list_url": "https://www.sbpgroup.com/news",
+    "domain": "sbpgroup.com",
+    "aliases": ["中国生物制药", "SBP Group"],
+    "enabled": true
+  },
+  "复星医药": {
+    "name": "复星医药",
+    "list_url": "https://www.fosunpharma.com/news",
+    "domain": "fosunpharma.com",
+    "aliases": ["Fosun Pharma"],
+    "enabled": true
+  },
+  "齐鲁制药": {
+    "name": "齐鲁制药",
+    "list_url": "https://www.qilu-pharma.com/news",
+    "domain": "qilu-pharma.com",
+    "aliases": ["Qilu"],
+    "enabled": true
+  },
+  "和黄医药": {
+    "name": "和黄医药",
+    "list_url": "https://www.hutch-med.com/news",
+    "domain": "hutch-med.com",
+    "aliases": ["Hutchmed"],
+    "enabled": true
+  },
+  "再鼎医药": {
+    "name": "再鼎医药",
+    "list_url": "https://ir.zailaboratory.com/news-releases",
+    "domain": "zailaboratory.com",
+    "aliases": ["Zai Lab"],
+    "enabled": true
+  },
+  "荣昌生物": {
+    "name": "荣昌生物",
+    "list_url": "https://www.remegen.cn/news",
+    "domain": "remegen.cn",
+    "aliases": ["RemeGen"],
+    "enabled": true
+  },
+  "贝达药业": {
+    "name": "贝达药业",
+    "list_url": "https://www.bettapharma.com/news",
+    "domain": "bettapharma.com",
+    "aliases": ["Betta"],
+    "enabled": true
+  },
+  "海正药业": {
+    "name": "海正药业",
+    "list_url": "https://www.hisunpharm.com/news",
+    "domain": "hisunpharm.com",
+    "aliases": ["Hisun"],
+    "enabled": true
+  },
+  "先声药业": {
+    "name": "先声药业",
+    "list_url": "https://www.simcere.com/news",
+    "domain": "simcere.com",
+    "aliases": ["Simcere"],
+    "enabled": true
+  },
+  "人福医药": {
+    "name": "人福医药",
+    "list_url": "https://www.humanwell.com.cn/news",
+    "domain": "humanwell.com.cn",
+    "aliases": ["Humanwell"],
+    "enabled": true
+  },
+  "绿叶制药": {
+    "name": "绿叶制药",
+    "list_url": "https://www.luye.cn/news",
+    "domain": "luye.cn",
+    "aliases": ["Luye"],
+    "enabled": true
+  },
+  "三生制药": {
+    "name": "三生制药",
+    "list_url": "https://www.3sbio.com/news",
+    "domain": "3sbio.com",
+    "aliases": ["3SBio"],
+    "enabled": true
+  },
+  "金斯瑞生物": {
+    "name": "金斯瑞生物",
+    "list_url": "https://www.genscript.com.cn/news",
+    "domain": "genscript.com.cn",
+    "aliases": ["GenScript"],
+    "enabled": true
+  },
+  "药明生物": {
+    "name": "药明生物",
+    "list_url": "https://www.wuxibiologics.com.cn/news",
+    "domain": "wuxibiologics.com.cn",
+    "aliases": ["WuXi Biologics"],
+    "enabled": true
+  },
+  "传奇生物": {
+    "name": "传奇生物",
+    "list_url": "https://www.legendbiotech.com/news",
+    "domain": "legendbiotech.com",
+    "aliases": ["Legend Biotech"],
+    "enabled": true
+  },
+  "亚盛医药": {
+    "name": "亚盛医药",
+    "list_url": "https://www.ascentagepharma.com/news",
+    "domain": "ascentagepharma.com",
+    "aliases": ["Ascentage"],
+    "enabled": true
+  },
+  "诺诚健华": {
+    "name": "诺诚健华",
+    "list_url": "https://www.innocarepharma.com/news",
+    "domain": "innocarepharma.com",
+    "aliases": ["InnoCare"],
+    "enabled": true
+  },
+  "康宁杰瑞": {
+    "name": "康宁杰瑞",
+    "list_url": "https://www.alphamabonc.com/news",
+    "domain": "alphamabonc.com",
+    "aliases": ["Alphamab"],
+    "enabled": true
+  }
+}
