@@ -15,7 +15,7 @@ from skill_vision_parser import (
     _extract_pdf_key_info,
 )
 from approval_dates import resolve_indication_approval_date
-from disease_terms import ABBREVIATIONS, ALIASES_DICT, DISEASE_VARIANTS
+from disease_terms import ABBREVIATIONS, ALIASES_DICT, DISEASE_ALIASES, DISEASE_VARIANTS
 from indication_regex import (
     extract_approval_dates,
     extract_dosage_from_manual_pdf,
@@ -1145,6 +1145,18 @@ def _disease_covered(name: str, rows: list[dict]) -> bool:
     return False
 
 
+def _disease_canonical_keys(text: str) -> set[str]:
+    """从适应症文本里抽出可比较的规范病名（用 medical_aliases 的别名）。"""
+    value = str(text or "")
+    if not value:
+        return set()
+    keys: set[str] = set()
+    for canonical, aliases in DISEASE_ALIASES.items():
+        if canonical in value or any(alias and alias in value for alias in aliases):
+            keys.add(canonical)
+    return keys
+
+
 def _expand_disease_abbr(text: str) -> str:
     """缩写展开表来自 medical_aliases.json 的 abbreviations 字段，不在代码里另建字典。"""
     if not INDICATION_DICTS:
@@ -1770,7 +1782,8 @@ def _indication_key(item: dict) -> str:
 
 def _indication_norm_key(text: str) -> str:
     """适应症全文/治疗方案的比较键：去掉空白、标点和“•”分隔符。"""
-    return re.sub(r"[\s，,。；;：:、（）()•\-—]", "", str(text or ""))
+    value = re.sub(r"^\s*\d+\s*[.、]\s*", "", str(text or ""))
+    return re.sub(r"[\s，,。；;：:、（）()•\-—.]", "", value)
 
 
 def _plan_removed_indication(body: str, date: str = "") -> dict:
@@ -2369,6 +2382,14 @@ def _apply_overseas_indications(prod: dict, web_ov, hits_ov: list[dict],
     """
     if not web_ov or not getattr(web_ov, "overseas_indications", None):
         return
+    china_texts = "".join(
+        str(i.get("indication_full") or "") + str(i.get("indication_short") or "")
+        for i in prod.get("indications") or []
+        if i.get("approval_country", "中国") == "中国"
+    )
+    existing_keys = _disease_canonical_keys(china_texts)
+    for short_name in existing_china_inds or []:
+        existing_keys |= _disease_canonical_keys(str(short_name))
     for ov in web_ov.overseas_indications:
         raw_short = str(ov.get("indication_short") or "").strip()
         if not _hits_contain(hits_ov, raw_short):
@@ -2379,6 +2400,11 @@ def _apply_overseas_indications(prod: dict, web_ov, hits_ov: list[dict],
         # 海外行允许英文商品名；没有就回退到产品已有品牌
         ov_brand = _clean_brand_name(ov.get("brand_name") or (prod.get("brand_name") or ""))
         if not ov_brand:
+            continue
+        ov_keys = _disease_canonical_keys(raw_short)
+        if ov_keys and ov_keys & existing_keys:
+            logger.info("🌐 [FDA] 略过中国已覆盖的海外适应症: %s / %s",
+                        prod.get("brand_name") or prod.get("generic_name"), raw_short)
             continue
         if ov_short in existing_china_inds:
             continue
@@ -3200,7 +3226,21 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                     {**ind, "guidelines": []} for ind in (res.get("indications") or [])
                 ]
                 _inherit_pdf_indication_fields(regex_inds, vlm_origins + ppt_origins)
-                res["indications"] = regex_inds
+                # 正则只抽到部分适应症时不能覆盖 VLM 抽出的完整列表；
+                # 两边按全文合并去重，保留各自更准确的字段。
+                merged_inds = list(regex_inds)
+                seen_keys = {
+                    _indication_norm_key(i.get("indication_full") or i.get("indication_short"))
+                    for i in merged_inds
+                }
+                for ind in res.get("indications") or []:
+                    key = _indication_norm_key(
+                        ind.get("indication_full") or ind.get("indication_short")
+                    )
+                    if key and key not in seen_keys:
+                        merged_inds.append(ind)
+                        seen_keys.add(key)
+                res["indications"] = merged_inds
 
         final_name = res.get("cover_drug_name") or g_name
         for junk in ["企业名称", "企业", "申报", "药品名称"]:

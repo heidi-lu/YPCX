@@ -2652,3 +2652,27 @@ def test_flatten_rule_validation_does_not_write_note():
     assert rows
     assert rows[0]["insurance_status_text"] == "未纳入"
     assert "不早于进医保" not in rows[0]["data_note"]
+
+
+def test_overseas_indication_skips_china_covered_disease():
+    import agent
+
+    short = "慢阻肺病（COPD）控制不佳且有嗜酸性粒细胞表型的成年患者的附加维持治疗"
+    prod = {
+        "generic_name": "美泊利珠单抗注射液",
+        "brand_name": "新可来",
+        "indications": [{
+            "indication_short": "慢性阻塞性肺疾病",
+            "indication_full": "用于未充分控制的以血嗜酸性粒细胞升高为特征的慢性阻塞性肺疾病（COPD）成人患者的维持治疗",
+            "approval_country": "中国",
+        }],
+    }
+    web_ov = agent.WebPatchResult(overseas_indications=[{
+        "brand_name": "新可来", "country": "美国",
+        "indication_short": short, "approval_date": "",
+    }])
+    agent._apply_overseas_indications(
+        prod, web_ov, [{"title": "x", "content": short}],
+        {"慢性阻塞性肺疾病"}, "新可来",
+    )
+    assert len(prod["indications"]) == 1
