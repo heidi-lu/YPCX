@@ -43,6 +43,7 @@ def _section(lines: list[str], label: str) -> str:
     return ""
 
 
+@C.with_browser_lock
 def login(user: str = "", password: str = "", wait_captcha: int = 120) -> bool:
     """用账号密码登录一次；成功后把 Cookie 存到 .dxy_cookies.json。"""
     user = user or os.getenv("DXY_USER", "").strip()
@@ -125,42 +126,83 @@ def _session() -> requests.Session:
     return session
 
 
+def _parse_search_item(item: dict) -> dict:
+    """解析丁香搜索结果卡片：名称（商品名）+ 规格 + 厂商。"""
+    text = str(item.get("text") or "")
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    first = lines[0] if lines else ""
+    generic_name, brand_name, spec = first, "", ""
+    m = re.match(r"^(.*?)[（(]([^）)]+)[）)]\s*(.*)$", first)
+    if m:
+        generic_name = m.group(1).strip()
+        brand_name = m.group(2).strip()
+        spec = m.group(3).strip()
+    m_mfr = re.search(r"厂商[：:]\s*(.+?)(?:\s+成分[：:]|\n|$)", text)
+    manufacturer = m_mfr.group(1).strip() if m_mfr else ""
+    href = str(item.get("href") or "")
+    url = href if href.startswith("http") else "https://drugs.dxy.cn" + href if href else ""
+    return {
+        "url": url,
+        "title": first,
+        "generic_name": generic_name,
+        "brand_name": brand_name,
+        "specification": spec,
+        "manufacturer": manufacturer,
+    }
+
+
+@C.with_browser_lock
+def search_candidates(name: str, manufacturer: str = "", limit: int = 12) -> list[dict]:
+    """按药名搜丁香列表，返回全部可解析的搜索结果（不只第一条）。"""
+    keyword = str(name or "").strip()
+    if not keyword:
+        return []
+    browser = C._get_browser()
+    if browser is None:
+        return []
+    browser.call("Page.navigate",
+                 url=f"https://drugs.dxy.cn/pc/search?keyword={quote(keyword)}")
+    # 搜索结果要等它渲染完（实测 10 秒左右才出卡片）
+    time.sleep(10)
+    raw_items = "[]"
+    for _ in range(6):
+        raw_items = browser.js(
+            """JSON.stringify([...document.querySelectorAll('a[href*="/pc/drug/"]')]
+                .map(a=>({href:a.getAttribute('href'), text:(a.innerText||'').trim()})))"""
+        ) or "[]"
+        if raw_items not in ("[]", ""):
+            break
+        time.sleep(3)
+    try:
+        items = json.loads(raw_items)
+    except Exception:  # noqa: BLE001
+        items = []
+    results: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        parsed = _parse_search_item(item)
+        if not parsed["url"] or parsed["url"] in seen:
+            continue
+        seen.add(parsed["url"])
+        results.append(parsed)
+        if len(results) >= limit:
+            break
+    if manufacturer:
+        results.sort(key=lambda x: 0 if _same_company(x.get("manufacturer", ""), manufacturer) else 1)
+    if not results:
+        logger.info("💊 [用药助手] 搜不到 %s", keyword)
+    return results
+
+
+@C.with_browser_lock
 def search(name: str, manufacturer: str = "") -> dict | None:
     """按药名搜说明书，返回 {"url", "title", "manufacturer"}。
 
     搜索结果里同一个通用名会有多家的产品（安道生 / 护贞 / 恒瑞…），
     优先挑「厂商」和本行厂家对得上的那条。
     """
-    keyword = str(name or "").strip()
-    if not keyword:
-        return None
-    browser = C._get_browser()
-    if browser is None:
-        return None
-    browser.call("Page.navigate",
-                 url=f"https://drugs.dxy.cn/pc/search?keyword={quote(keyword)}")
-    # 搜索结果要等它渲染完（实测 10 秒左右才出卡片）
-    time.sleep(10)
-    hrefs: list[str] = []
-    for _ in range(6):
-        hrefs = json.loads(browser.js(
-            """JSON.stringify([...document.querySelectorAll('a[href*="/pc/drug/"]')]
-                .map(a=>a.getAttribute('href')))"""
-        ) or "[]")
-        if hrefs:
-            break
-        time.sleep(3)
-    body = str(browser.js("document.body.innerText") or "")
-    cards = [x.strip() for x in re.split(r"厂商：", body)[1:]]
-    results = []
-    for index, href in enumerate(hrefs):
-        card = cards[index] if index < len(cards) else ""
-        maker = re.split(r"\s*成分：|\s*$", card)[0].strip()[:40]
-        title = card.split("\n")[0][:40] if card else ""
-        url = href if href.startswith("http") else "https://drugs.dxy.cn" + href
-        results.append({"url": url, "title": title, "manufacturer": maker})
+    results = search_candidates(name, manufacturer)
     if not results:
-        logger.info("💊 [用药助手] 搜不到 %s", keyword)
         return None
     if manufacturer:
         for item in results:
@@ -187,6 +229,7 @@ def _same_company(a: str, b: str) -> bool:
     return len(head_a) >= 4 and head_a == head_b
 
 
+@C.with_browser_lock
 def fetch(url: str) -> dict | None:
     """抓一个药页的说明书。
 
@@ -215,6 +258,7 @@ def fetch(url: str) -> dict | None:
     return data
 
 
+@C.with_browser_lock
 def login_manual(wait_seconds: int = 300) -> bool:
     """弹出**可见**的浏览器，人工登录一次（密码/验证码/扫码都行），会话会存进配置目录。
 

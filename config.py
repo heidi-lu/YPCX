@@ -1,14 +1,29 @@
 import os
 import logging
+from logging.handlers import RotatingFileHandler
 import redis
 from dotenv import load_dotenv
 
 load_dotenv()
 
+_log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(_log_dir, exist_ok=True)
+_handlers: list[logging.Handler] = [logging.StreamHandler()]
+try:
+    _handlers.append(RotatingFileHandler(
+        os.path.join(_log_dir, "app.log"),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    ))
+except Exception:  # noqa: BLE001
+    pass
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
+    datefmt="%Y-%m-%d %H:%M:%S",
+    handlers=_handlers,
 )
 
 # 1. 主文本大模型（基础信息/适应症抽取）

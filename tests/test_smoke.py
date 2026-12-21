@@ -2561,3 +2561,52 @@ def test_manual_route_redirects_to_login_with_next():
     res = c.get("/manual/8e6ca74c56937eaed1375f78c22c34d5")
     assert res.status_code == 302
     assert res.headers["location"].startswith("/login?next=")
+
+
+def test_normalize_manufacturer_maps_gsk_english_entities():
+    from agent import normalize_manufacturer
+
+    assert normalize_manufacturer("Glaxo Operations UK Limited") == "葛兰素史克"
+    assert normalize_manufacturer("GlaxoSmithKline Trading Services Limited") == "葛兰素史克"
+
+
+def test_insurance_result_stroke_alias_and_prostate_regimen():
+    stroke = main.NHI_DICT["注射用尤瑞克林|注射剂"]
+    assert main._insurance_result(
+        stroke, "轻-中度急性血栓性脑梗死", "脑梗死"
+    ) == "2020年进入"
+
+    olaparib = main.NHI_DICT["奥拉帕利片|口服常释剂型"]
+    combo = (
+        "前列腺癌•奥拉帕利联合阿比特龙和泼尼松或泼尼松龙用于携带胚系或体细胞BRCA突变"
+        "（gBRCAm或sBRCAm）的转移性去势抵抗性前列腺癌（mCRPC）成人患者的治疗"
+    )
+    mono = (
+        "前列腺癌•奥拉帕利单药用于携带胚系或体细胞BRCA突变（gBRCAm或sBRCAm）且"
+        "既往治疗（包括一种新型内分泌药物）失败的转移性去势抵抗性前列腺癌成人患者的治疗"
+    )
+    assert main._insurance_result(olaparib, combo, "前列腺癌") == "未纳入"
+    assert main._insurance_result(olaparib, mono, "前列腺癌") == "2023年进入，2027年退出"
+
+
+def test_clamp_indication_insurance_text_uses_first_year_after_listing():
+    tenofovir = main.NHI_DICT["替诺福韦二吡呋酯|口服常释剂型"]
+    assert main._clamp_indication_insurance_text(
+        "2017年进入", "2024-01", tenofovir
+    ) == "2024年进入"
+
+
+def test_dxy_search_item_parses_brand_manufacturer_spec():
+    import dxy_source
+
+    parsed = dxy_source._parse_search_item({
+        "href": "/pc/drug/test",
+        "text": (
+            "丁苯酞氯化钠注射液（恩必普） 100ml：丁苯酞25mg与氯化钠0.9g\n\n"
+            "厂商：石药集团恩必普药业有限公司   成分：本品活性成份为丁苯酞"
+        ),
+    })
+    assert parsed["generic_name"] == "丁苯酞氯化钠注射液"
+    assert parsed["brand_name"] == "恩必普"
+    assert parsed["manufacturer"] == "石药集团恩必普药业有限公司"
+    assert parsed["specification"] == "100ml：丁苯酞25mg与氯化钠0.9g"

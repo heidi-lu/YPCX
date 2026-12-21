@@ -36,6 +36,7 @@ def _decode_bing_link(url: str) -> str:
         return text
 
 
+@C.with_browser_lock
 def search_results(query: str, limit: int = 12) -> list[dict]:
     """浏览器里搜一次，返回 [{"url","title"}]（已解开 Bing 跳转包装）。"""
     text = " ".join(str(query or "").split())  # 多空格会让 Bing 退化成「马来→马来西亚」这种模糊结果

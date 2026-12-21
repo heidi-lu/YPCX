@@ -561,6 +561,14 @@ def _clause_matches_indication(clause: str, full: str, short: str = "") -> bool:
             return False
     if "一线" in full and "一线" not in clause:
         return False
+    # 联合方案不能套用只写“既往治疗失败”的单药条款（奥拉帕利前列腺癌联合/单药）
+    if (
+        "联合" in full
+        and "联合" not in clause
+        and "既往治疗" in clause
+        and "既往" not in full
+    ):
+        return False
     return True
 
 
@@ -718,6 +726,40 @@ def _clamp_drug_insurance_date(china_approval_date: str, nhi_data: dict) -> str:
         first = str(years[0])
         return execution_dates.get(first, f"{first}年")
     return "未纳入医保"
+
+
+def _clamp_indication_insurance_text(status: str, listing_date: str, nhi_data: dict) -> str:
+    """仿制药上市晚于通用名首次进医保时，按上市后首个执行年重算进入年。
+
+    例：替诺福韦二吡呋酯 2017 年进目录，某仿制 2024 年才上市，不能显示 2017 年进入；
+    也不能像旧逻辑那样直接清空医保状态。
+    """
+    text = str(status or "")
+    if "进入" not in text or not listing_date or not nhi_data:
+        return text
+    entry_m = re.search(r"(\d{4})年进入", text)
+    app_m = re.search(r"(\d{4})", str(listing_date))
+    if not entry_m or not app_m:
+        return text
+    entry_year, app_year = int(entry_m.group(1)), int(app_m.group(1))
+    if entry_year >= app_year:
+        return text
+
+    execution = nhi_data.get("execution_dates") or {}
+    years = sorted(
+        int(y) for y in execution
+        if str(y).isdigit() and int(y) >= app_year
+    )
+    if not years:
+        return "未纳入"
+    new_entry = years[0]
+    exit_m = re.search(r"(\d{4})年退出", text)
+    if exit_m:
+        exit_year = int(exit_m.group(1))
+        if new_entry >= exit_year:
+            return "未纳入"
+        return f"{new_entry}年进入，{exit_year}年退出"
+    return f"{new_entry}年进入"
 
 
 def _insurance_price_text(nhi_data: dict) -> str:
@@ -1074,6 +1116,10 @@ def flatten_to_rows(data: dict) -> list:
                 nhi_obj = target_nhi if (is_generic and not has_nhsa_file) else local_nhi
                 ind_ins_status = (_insurance_result(nhi_obj, ind.get("indication_full", ""), match_name)
                                   if nhi_obj else "未纳入")
+                if is_generic and not has_nhsa_file and nhi_obj:
+                    ind_ins_status = _clamp_indication_insurance_text(
+                        ind_ins_status, product.get("china_approval_date", ""), nhi_obj
+                    )
             
             processed_inds.append({
                 "ind": ind, "ind_name": ind_name, "ind_subtype": ind_subtype,
@@ -1162,11 +1208,6 @@ def flatten_to_rows(data: dict) -> list:
                     ind_approval = ""
                     ind_approval_source = ""
                     notes = "；".join(x for x in (notes, "适应症获批时间不早于进医保年份，已留空") if x)
-            if country == "中国" and product.get("origin_type") == "仿制" and ins_year and listing_year:
-                if listing_year > ins_year:
-                    ind_ins_status = ""
-                    notes = "；".join(x for x in (notes, "仿制上市时间晚于该行进医保年份，医保时间已留空") if x)
-
             rows.append({**base,
                 "brand_name": row_brand,
                 "specification": normalize_specification(row_spec),

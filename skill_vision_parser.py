@@ -283,6 +283,32 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     if brand:
         res["brand_name"] = brand
 
+    # PPT 首页的「拟申请调出医保适应症」不在说明书正文里（如奥拉帕利单药前列腺癌）
+    planned_removed = []
+    ppt_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for idx, line in enumerate(ppt_lines):
+        if not ("拟申请调出" in line and "适应症" in line):
+            continue
+        body_parts = []
+        after = re.sub(r"^.*?适应症\s*[：:]\s*", "", line).strip()
+        if after:
+            body_parts.append(after)
+        for nxt in ppt_lines[idx + 1:]:
+            if any(stop in nxt for stop in (
+                "拟申请", "现行医保", "CN-", "药品基本信息", "通用名", "商品名", "注册规格",
+            )):
+                break
+            body_parts.append(nxt)
+            if len("".join(body_parts)) > 400:
+                break
+        body = "".join(body_parts).strip("。；; ")
+        if body and body not in planned_removed:
+            planned_removed.append(body)
+        if len(planned_removed) >= 5:
+            break
+    if planned_removed:
+        res["planned_removed_indications"] = planned_removed
+
     # 指南优先用本地正则（自带病名，格式规整），LLM 只作兜底
     local_guides = _extract_ppt_guidelines_local(text)
     if local_guides:
@@ -393,7 +419,8 @@ def _extract_new_indication_dates(pdf_bytes: bytes) -> list[dict]:
 def extract_medical_pdf_vision(pdf_bytes: bytes | None, ppt_bytes: bytes | None = None) -> dict:
     res = {"cover_drug_name": "", "manufacturer": "", "registration_category": "", 
            "china_approval_date": "", "dosage_form": "", "specification": "", 
-           "indications": [], "brand_name": "", "indication_approval_times": [], "guidelines": []}
+           "indications": [], "brand_name": "", "indication_approval_times": [], "guidelines": [],
+           "planned_removed_indications": []}
 
     if pdf_bytes:
         res.update(_extract_pdf_key_info(pdf_bytes))
@@ -414,4 +441,5 @@ def extract_medical_pdf_vision(pdf_bytes: bytes | None, ppt_bytes: bytes | None 
         if ppt_res.get("generic_first_listing"): res["generic_first_listing"] = ppt_res["generic_first_listing"]
         if ppt_res.get("indication_approval_times"): res["indication_approval_times"] = ppt_res["indication_approval_times"]
         if ppt_res.get("guidelines"): res["guidelines"] = ppt_res["guidelines"]
+        if ppt_res.get("planned_removed_indications"): res["planned_removed_indications"] = ppt_res["planned_removed_indications"]
     return res

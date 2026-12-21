@@ -21,6 +21,10 @@ import cde_source as C
 logger = logging.getLogger(__name__)
 
 
+class NmpaError(RuntimeError):
+    """NMPA 查询本身不可信（分类没切过去/浏览器不可用），不能当成“没查到”。"""
+
+
 class NmpaRows(list):
     """结果行；total 是 NMPA 页面显示的批准文号/记录总数（不是当前页条数）。"""
 
@@ -113,40 +117,119 @@ def _scope_active(browser, scope: str) -> bool:
     return index >= 0 and scope in text[index:index + 30]
 
 
-def _select_scope(browser, scope: str) -> bool:
-    """通过分类下拉框切到指定分类，并确认真的选中了。
+def _selected_scope_text(browser) -> str:
+    """读取 NMPA 分类级联选择器当前选中的标签（搜索前也能判断）。
 
-    这个网站的「境内/境外生产药品」是 el-select 的选项（li.el-select-dropdown__item），
-    点选后会给 li 加 selected；只按文字找 div/a 点，经常点不动 → 搜索跑错分类。
+    页面上的分类是 el-cascader（药品 → 境内/境外生产药品），不是 el-select；
+    多选后选中值显示在 .el-tag 里。
     """
-    # 页面重新打开时会恢复上一次的分类；已经在目标分类上就别再点下拉（点不动就会误判失败）
-    if _scope_active(browser, scope):
+    raw = browser.js(
+        """JSON.stringify((function(){
+            var out=[];
+            [...document.querySelectorAll('.el-cascader .el-tag')].forEach(function(x){
+                var t=(x.innerText||'').trim();
+                if(t) out.push(t);
+            });
+            [...document.querySelectorAll('.el-select input')].forEach(function(i){
+                var v=(i.value||'').trim(); if(v) out.push(v);
+            });
+            [...document.querySelectorAll('li.el-select-dropdown__item.selected')].forEach(function(x){
+                var t=(x.innerText||'').trim(); if(t) out.push(t);
+            });
+            [...document.querySelectorAll('.el-select .el-tag, .el-select .el-select__tags-text')].forEach(function(x){
+                var t=(x.innerText||'').trim(); if(t) out.push(t);
+            });
+            return out;
+        })())"""
+    )
+    try:
+        items = json.loads(raw or "[]")
+    except Exception:  # noqa: BLE001
+        return ""
+    return ",".join(str(x) for x in items)
+
+
+def _select_scope(browser, scope: str) -> bool:
+    """通过分类级联选择器切到指定分类，并确认真的选中了。
+
+    NMPA 的分类是 el-cascader（第一级「药品」，第二级「境内/境外生产药品」），
+    多选节点必须点节点里的 checkbox；点文字不会选中。
+    """
+    # 用当前选中标签判断；不能用搜索前的「搜索结果」文本（此时还没有这段文字）
+    if scope in _selected_scope_text(browser):
         return True
-    # 先把下拉展开，再点选项（不展开时 li 可能还没渲染出来）
-    browser.js(
-        """(function(){var el=document.querySelector('.el-select'); if(el){el.click();}})()"""
-    )
-    time.sleep(1)
-    browser.js(
-        """(function(){
-            var li=[...document.querySelectorAll('li.el-select-dropdown__item')]
-                .find(x=>(x.innerText||'').trim()==='%s');
-            if(li) li.click();
-            return li ? 'ok' : 'no-li';
-        })()""" % scope
-    )
-    time.sleep(2)
-    current = str(browser.js(
-        """(function(){var li=[...document.querySelectorAll('li.el-select-dropdown__item.selected')];
-            return li.map(x=>x.innerText.trim()).join(',');})()"""
-    ) or "")
-    return scope in current or _scope_active(browser, scope)
+    for attempt in range(2):
+        # 先清掉页面恢复的旧分类标签
+        browser.js(
+            """(function(){
+                var tags=[...document.querySelectorAll('.el-cascader .el-tag__close')];
+                tags.forEach(function(x){x.click();});
+                return tags.length;
+            })()"""
+        )
+        time.sleep(1)
+        browser.js(
+            """(function(){
+                var labels=[...document.querySelectorAll('.el-cascader-node')]
+                    .filter(x=>x.getClientRects().length>0);
+                if(!labels.some(x=>(x.innerText||'').trim()==='药品')){
+                    var c=document.querySelector('.el-cascader');
+                    if(c) c.click();
+                }
+                return 'opened';
+            })()"""
+        )
+        time.sleep(1)
+        expanded = browser.js(
+            """(function(){
+                var node=[...document.querySelectorAll('.el-cascader-node')]
+                    .find(x=>x.getClientRects().length>0 && (x.innerText||'').trim()==='药品');
+                if(node){node.click(); return 'ok';}
+                return 'no-node';
+            })()"""
+        )
+        time.sleep(1)
+        clicked = browser.js(
+            """(function(){
+                var scope = %s;
+                var node=[...document.querySelectorAll('.el-cascader-node')]
+                    .find(x=>x.getClientRects().length>0 && (x.innerText||'').trim()===scope);
+                if(!node) return 'no-node';
+                var cb=node.querySelector('.el-checkbox__original')
+                    || node.querySelector('.el-checkbox__inner')
+                    || node.querySelector('.el-checkbox');
+                if(!cb) return 'no-checkbox';
+                cb.click();
+                return 'ok';
+            })()""" % json.dumps(scope)
+        )
+        time.sleep(2)
+        browser.js("document.body.click()")
+        time.sleep(0.5)
+        if scope in _selected_scope_text(browser):
+            return True
+        logger.warning("🏛️ [NMPA] 第 %d 次没选中「%s」（展开=%s，点击=%s）",
+                       attempt + 1, scope, expanded, clicked)
+    return False
 
 
 def _open_and_search(browser, drug_name: str, scope: str) -> list[dict] | None:
     """打开检索页 → 切到指定数据分类 → 输入药名 → 返回结果行。"""
     browser.call("Page.navigate", url=SEARCH_URL)
-    time.sleep(8)
+    ready = False
+    for _ in range(20):
+        time.sleep(1)
+        ready = bool(browser.js(
+            """(function(){
+                return [...document.querySelectorAll('input.el-input__inner')]
+                    .some(x=>(x.placeholder||'').includes('产品名称'));
+            })()"""
+        ))
+        if ready:
+            break
+    if not ready:
+        logger.warning("🏛️ [NMPA] 检索页没有加载出产品名称输入框")
+        return None
     browser.js(
         """(function(){var x=[...document.querySelectorAll('button,span,a')]
                .find(e=>(e.innerText||'').trim()==='关闭'); if(x)x.click();})()"""
@@ -154,48 +237,79 @@ def _open_and_search(browser, drug_name: str, scope: str) -> list[dict] | None:
     time.sleep(1)
     # 切分类 + 搜索：结果页上会写「搜索结果： 境外生产药品」，用这个确认没串台；
     # 串了就把分类再点一次重搜，绝不悄悄拿境内数据当境外
-    for attempt in range(2):
+    for attempt in range(3):
         if not _select_scope(browser, scope):
             logger.warning("🏛️ [NMPA] 第 %d 次没选中「%s」，重试", attempt + 1, scope)
             continue
-        browser.js(
+        filled = browser.js(
             """(function(){
                 var i=[...document.querySelectorAll('input.el-input__inner')]
                     .find(x=>(x.placeholder||'').includes('产品名称'));
                 if(!i) return 'no-input';
-                i.focus(); i.value='%s';
+                i.focus(); i.value=%s;
                 i.dispatchEvent(new Event('input',{bubbles:true}));
                 var btn=[...document.querySelectorAll('button')].find(x=>x.querySelector('i.el-icon-search'));
                 if(btn) btn.click();
                 return 'ok';
-            })()""" % str(drug_name).replace("'", "")
+            })()""" % json.dumps(str(drug_name))
         )
-        time.sleep(7)
-        if _scope_active(browser, scope):
-            break
-        logger.warning("🏛️ [NMPA] 第 %d 次没切到「%s」，重试", attempt + 1, scope)
+        for _ in range(15):
+            time.sleep(1)
+            if _scope_active(browser, scope):
+                break
+        else:
+            logger.warning("🏛️ [NMPA] 第 %d 次没切到「%s」（输入=%s），重试",
+                           attempt + 1, scope, filled)
+            continue
+        time.sleep(3)
+        break
     else:
         logger.warning("🏛️ [NMPA] 始终没切到「%s」，放弃（不退回另一个分类）", scope)
         return None
     raw = browser.js(
-        """JSON.stringify([...document.querySelectorAll('table tr')]
-            .map(tr=>[...tr.querySelectorAll('td')].map(td=>(td.innerText||'').trim()))
-            .filter(cells=>cells.length>=4))"""
+        """JSON.stringify((function(){
+            var all=[...document.querySelectorAll('table tr')]
+                .map(tr=>[...tr.querySelectorAll('th,td')].map(td=>(td.innerText||'').trim()))
+                .filter(cells=>cells.length>=4);
+            var header=all.find(cells=>cells.some(x=>x.includes('序号'))
+                && cells.some(x=>x.includes('批准文号')||x.includes('注册证号'))) || [];
+            var rows=all.filter(cells=>/^\\d+$/.test(cells[0]||''));
+            return {header:header, rows:rows};
+        })())"""
     )
     try:
-        rows = json.loads(raw or "[]")
+        parsed = json.loads(raw or "{}")
     except Exception:  # noqa: BLE001
         return []
+    header = parsed.get("header") or []
+    rows = parsed.get("rows") or []
+
+    def _col(*names: str) -> int:
+        for index, cell in enumerate(header):
+            if any(name in cell for name in names):
+                return index
+        return -1
+
+    reg_col = _col("批准文号", "注册证号")
+    name_col = _col("产品名称")
+    mfr_col = _col("生产单位", "生产厂商", "上市许可持有人")
+    code_col = _col("药品本位码")
+    if reg_col < 0:
+        reg_col = 1
+    if name_col < 0:
+        name_col = 2
+    if code_col < 0:
+        code_col = 4
     out = []
     for cells in rows:
-        if not cells or not re.match(r"^\d+$", cells[0] or ""):
+        if not cells or len(cells) <= max(reg_col, name_col):
             continue
-        # 结果表列序：序号 | 批准文号 | 产品名称 | 生产单位 | 药品本位码 | 详情
+        # 境外表没有「生产单位」列，此时 manufacturer 留空，后面从详情页取
         out.append({
-            "reg_no": cells[1],
-            "product_name": cells[2],
-            "manufacturer": cells[3] if len(cells) > 3 else "",
-            "code": cells[4] if len(cells) > 4 else "",
+            "reg_no": cells[reg_col],
+            "product_name": cells[name_col],
+            "manufacturer": cells[mfr_col] if 0 <= mfr_col < len(cells) else "",
+            "code": cells[code_col] if 0 <= code_col < len(cells) else "",
         })
     page_total = len(out)
     try:
@@ -252,6 +366,7 @@ def _read_detail(browser, reg_no: str) -> dict:
     return data
 
 
+@C.with_browser_lock
 def lookup(drug_name: str) -> dict | None:
     """查官方数据：境外生产优先，其次境内。返回商品名/持有人/剂型/规格/来源分类。
 
@@ -267,7 +382,7 @@ def lookup(drug_name: str) -> dict | None:
 
     browser = C._get_browser()
     if browser is None:
-        return None
+        raise NmpaError(C.BROWSER_ERROR_MESSAGE)
     result = None
     try:
         for scope in SCOPES:
@@ -275,7 +390,7 @@ def lookup(drug_name: str) -> dict | None:
             if rows is None:
                 # 分类都切不过去 = 这次查询本身不可信，直接放弃，绝不拿境内冒充境外
                 logger.warning("🏛️ [NMPA] %s 分类切换失败，放弃本次查询", name)
-                break
+                raise NmpaError(C.BROWSER_ERROR_MESSAGE)
             core = _core(name)
             matches = [r for r in rows if _same_product_name(r["product_name"], name)]
             # 「时间最早」= 注册证号里的年份最小（HJ20140149 → 2014 是原研进口那条）
@@ -306,6 +421,8 @@ def lookup(drug_name: str) -> dict | None:
                 "approved_date": _detail_get(detail, "发证日期", "批准日期"),
             }
             break
+    except NmpaError:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("🏛️ [NMPA] 查询失败 %s: %s", name, exc)
         result = None
@@ -362,6 +479,7 @@ def _group_by_manufacturer(rows: list[dict]) -> list[dict]:
     return list(best.values())
 
 
+@C.with_browser_lock
 def list_domestic(drug_name: str, max_details: int = 5, skip_if_over: int | None = None) -> dict:
     """「境内生产药品」里该通用名的全部批件，返回 {"total": 企业数, "rows": [详情]}。
 
@@ -381,16 +499,18 @@ def list_domestic(drug_name: str, max_details: int = 5, skip_if_over: int | None
 
     browser = C._get_browser()
     if browser is None:
-        return {"total": 0, "rows": []}
+        raise NmpaError(C.BROWSER_ERROR_MESSAGE)
     out: list[dict] = []
     total = 0
     try:
         rows = None
         for attempt in range(2):
             rows = _open_and_search(browser, name, "境内生产药品")
-            if rows:
+            if rows is not None:
                 break
-            logger.warning("🏛️ [NMPA] %s 境内结果为空，第 %d 次重试", name, attempt + 1)
+            logger.warning("🏛️ [NMPA] %s 境内分类切换失败，第 %d 次重试", name, attempt + 1)
+        if rows is None:
+            raise NmpaError(C.BROWSER_ERROR_MESSAGE)
         if not rows:
             return {"total": 0, "rows": []}
         page_total = int(getattr(rows, "total", 0) or len(rows))
@@ -432,6 +552,8 @@ def list_domestic(drug_name: str, max_details: int = 5, skip_if_over: int | None
             if not _back_to_results(browser, name, "境内生产药品"):
                 logger.warning("🏛️ [NMPA] %s 回不到结果页，剩余企业详情跳过", name)
                 break
+    except NmpaError:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("🏛️ [NMPA] 境内批件查询失败 %s: %s", name, exc)
     result = {

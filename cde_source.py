@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import atexit
+import functools
 import glob
 import hashlib
 import json
@@ -25,6 +26,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.request
@@ -56,6 +58,24 @@ EDGE_CANDIDATES = (
 _browser = None
 _browser_error = ""
 BROWSER_ERROR_MESSAGE = "浏览器失败，请稍后重试"
+_browser_lock = threading.RLock()
+
+
+def with_browser_lock(func):
+    """把整个浏览器操作串行化。
+
+    NMPA/CDE/丁香/Bing 共用一个浏览器和一个 CDP websocket；并发查询时
+    页面的导航、分类切换、读取结果会互相打断，日志里会出现
+    ``cannot call recv while another thread is already running recv``。
+    这里用可重入锁保证同一时间只有一个完整流程在使用浏览器。
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with _browser_lock:
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
 class BrowserError(RuntimeError):
@@ -149,13 +169,14 @@ class _Browser:
         return True
 
     def call(self, method: str, **params):
-        self._mid += 1
-        mid = self._mid
-        self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
-        while True:
-            msg = json.loads(self.ws.recv())
-            if msg.get("id") == mid:
-                return msg
+        with _browser_lock:
+            self._mid += 1
+            mid = self._mid
+            self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+            while True:
+                msg = json.loads(self.ws.recv())
+                if msg.get("id") == mid:
+                    return msg
 
     def js(self, expression: str):
         result = self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
@@ -205,6 +226,7 @@ class _Browser:
             self.proc = None
 
 
+@with_browser_lock
 def _get_browser() -> _Browser | None:
     global _browser, _browser_error
     if _browser_error:
@@ -251,6 +273,7 @@ def ensure_browser() -> _Browser:
     return browser
 
 
+@with_browser_lock
 def close() -> None:
     """关闭常驻浏览器；只在服务退出/手工命令结束时调用，不在每次查询后调用。"""
     global _browser, _browser_error
@@ -473,6 +496,7 @@ def _download_manual(browser: _Browser, acceptid: str) -> str:
             pass
 
 
+@with_browser_lock
 def fetch_manual_link(generic_name: str, manufacturer: str = "") -> dict | None:
     """查一个药品的说明书详情页链接。
 
