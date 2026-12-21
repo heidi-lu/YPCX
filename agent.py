@@ -9,7 +9,11 @@ from config import redis_client, INDICATION_MODE, INDICATION_DICTS, LLM_INDICATI
 from scheduler import DrugDataScheduler
 from nhsa_crawler import find_drug_files
 from deepseek_search import search as ds_search
-from skill_vision_parser import extract_medical_pdf_vision, _extract_new_indication_dates
+from skill_vision_parser import (
+    extract_medical_pdf_vision,
+    _extract_new_indication_dates,
+    _extract_pdf_key_info,
+)
 from approval_dates import resolve_indication_approval_date
 from disease_terms import ABBREVIATIONS, ALIASES_DICT, DISEASE_VARIANTS
 from indication_regex import (
@@ -634,6 +638,24 @@ def _collect_new_indication_dates(pdf_bytes: bytes) -> list[dict]:
             items.append({"text": extra.get("content"), "date": extra.get("date")})
             known.add(key)
     return items
+
+
+def _pdf_indication_section(pdf_bytes: bytes) -> str:
+    """取 PDF「说明书全部适应症/功能主治」那一段，用于识别首次申报时的初始适应症。"""
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            text = unicodedata.normalize(
+                "NFKC", "\n".join(page.get_text() for page in doc)
+            )
+    except Exception:  # noqa: BLE001
+        return ""
+    m = re.search(
+        r"说明书全部适应症(?:/功能主治)?\s*\n?(.*?)"
+        r"(?=\n\s*(?:说明书用法用量|说明书中联合用药|中国大陆首次上市时间|全球首个上市))",
+        text,
+        re.S,
+    )
+    return re.sub(r"\s+", "", m.group(1)) if m else ""
 
 
 def _fill_missing_approval_dates(products: list[dict], limit: int = 2) -> None:
@@ -3008,6 +3030,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
         _by_generic.setdefault(_generic_of(f), []).append(f)
     _latest = []
     _fallback_files: dict[str, dict[str, dict]] = {}
+    _history_pdf: dict[str, list[dict]] = {}
     for _g, _fs in _by_generic.items():
         _max_year = max((f.get("year") or 0) for f in _fs)
         _kept = [f for f in _fs if (f.get("year") or 0) == _max_year]
@@ -3024,6 +3047,14 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                     _fallback_files.setdefault(_g, {})[_kind] = max(
                         _older, key=lambda f: f.get("year") or 0
                     )
+        _older_pdfs = [
+            f for f in _fs
+            if f.get("type") == "pdf" and (f.get("year") or 0) < _max_year
+        ]
+        if _older_pdfs:
+            _history_pdf[_g] = sorted(
+                _older_pdfs, key=lambda f: f.get("year") or 0, reverse=True
+            )
     valid_files = _latest
 
     # 原名没查到申报材料时，用「编码层归一」的名字再试一次（只换搜索词，不改显示名）
@@ -3072,6 +3103,11 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                     logger.info("📄 %s 最新年份没有 %s，沿用 %s 年文件",
                                 _g, _kind.upper(), _file.get("year"))
 
+    for _g, _history in _history_pdf.items():
+        for _group in grouped_files.values():
+            if _file_generic_key(_group.get("name")) == _file_generic_key(_g):
+                _group.setdefault("history_pdf", []).extend(_history)
+
     all_extracted_products = []
     existing_brands = set()
     existing_china_inds = set()
@@ -3104,6 +3140,52 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
         if pdf_b:
             # 申报材料里「新增适应症或功能主治 / 获批时间」那张表：能找到的获批时间就用上
             res["new_indication_dates"] = _collect_new_indication_dates(pdf_b)
+        # 历史年度 PDF：不拿它们的旧说明书正文覆盖最新正文，只补各年「新增适应症」获批时间。
+        history_pdfs = files.get("history_pdf") or []
+        if history_pdfs:
+            seen_dates = {
+                (str(x.get("text") or ""), str(x.get("date") or ""))
+                for x in (res.get("new_indication_dates") or [])
+            }
+            all_pdf_years = [
+                (f.get("year") or 0)
+                for f in (files.get("pdf") or []) + history_pdfs
+            ]
+            earliest_year = min(all_pdf_years) if all_pdf_years else 0
+            latest_urls = {
+                str(f.get("url") or "") for f in (files.get("pdf") or [])
+            }
+            for hf in history_pdfs:
+                hurl = str(hf.get("url") or "")
+                if not hurl or hurl in latest_urls:
+                    continue
+                try:
+                    hb = requests.get(hurl, headers=FILE_HEADERS, timeout=20).content
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("📄 %s 历史 PDF 下载失败 %s: %s", g_name, hurl, exc)
+                    continue
+                if not hb:
+                    continue
+                source_snapshot.save_doc(hurl, hb)
+                for item in _collect_new_indication_dates(hb):
+                    key = (str(item.get("text") or ""), str(item.get("date") or ""))
+                    if key in seen_dates:
+                        continue
+                    seen_dates.add(key)
+                    res.setdefault("new_indication_dates", []).append(item)
+                # 只有最初申报年的「说明书全部适应症」才对应初始适应症，
+                # 它的获批时间可用该年首次上市时间；后面的年份不能拿这个日期套新适应症。
+                if (hf.get("year") or 0) == earliest_year:
+                    info = _extract_pdf_key_info(hb)
+                    initial_date = str(info.get("china_approval_date") or "").strip()
+                    section = _pdf_indication_section(hb)
+                    if initial_date and section:
+                        key = (section, initial_date)
+                        if key not in seen_dates:
+                            seen_dates.add(key)
+                            res.setdefault("new_indication_dates", []).append(
+                                {"text": section, "date": initial_date}
+                            )
         if pdf_b:
             regex_inds = extract_indications_from_pdf(pdf_b)
             if regex_inds:
@@ -3449,7 +3531,8 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                         new_inds.append({
                             "indication_short": short, "indication_full": ind.get("indication_full", short),
                             "approval_country": "中国", "approval_date": _validate_date(ind.get("approval_date", "")),
-                            "dosage_full": ind.get("dosage_full", ""), "guidelines": []
+                            "dosage_full": ind.get("dosage_full", ""), "guidelines": [],
+                            "_web_new": True,
                         })
 
                 # 官方档案已有：只补“官方没覆盖”的新适应症
@@ -3461,7 +3544,10 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                         existing_china_inds.add(ind["indication_short"])
                         
                         if not ind.get("approval_date"):
-                            query = f"{clean_brand} {ind['indication_short']} 获批时间 NMPA"
+                            query = (
+                                f"{primary_generic_name} {clean_brand} {ind['indication_short']} "
+                                f"获批时间 {datetime.now().year} NMPA"
+                            )
                             time_hits = ds_search(query, max_results=3)
                             if time_hits:
                                 prompt_time = f"""从资料提取【{clean_brand}】针对【{ind['indication_short']}】的获批时间。只输出JSON：{{"date": "YYYY-MM"}}。资料：{time_hits}"""
@@ -3480,17 +3566,17 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                         if _clean_brand_name(prod.get("brand_name", "")) == clean_brand
                     ]
                     if existing_products:
-                        # 已有 PDF 来源的产品：PDF 全文优先，不用网搜短适应症补行
-                        if not any(prod.get("nhsa_pdf_url") for prod in existing_products):
-                            for prod in existing_products:
-                                have = {i.get("indication_short", "") for i in prod.get("indications", [])}
-                                for ind in new_inds:
-                                    if ind["indication_short"] not in have:
-                                        prod.setdefault("indications", []).append(dict(ind))
-                                if not prod.get("manufacturer"):
-                                    prod["manufacturer"] = final_mfr
-                                if web_listing_date and not prod.get("china_approval_date"):
-                                    prod["china_approval_date"] = web_listing_date
+                        # PDF 正文优先；但官方 PDF 之后新获批的适应症（如 HES）要补进来。
+                        # 这些行标记 _web_new，展示时不继承官方 PDF/PPT 链接。
+                        for prod in existing_products:
+                            have = {i.get("indication_short", "") for i in prod.get("indications", [])}
+                            for ind in new_inds:
+                                if ind["indication_short"] not in have:
+                                    prod.setdefault("indications", []).append(dict(ind))
+                            if not prod.get("manufacturer"):
+                                prod["manufacturer"] = final_mfr
+                            if web_listing_date and not prod.get("china_approval_date"):
+                                prod["china_approval_date"] = web_listing_date
                     else:
                         web_region = (
                             all_extracted_products[0].get("origin_region", "")

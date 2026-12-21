@@ -2610,3 +2610,45 @@ def test_dxy_search_item_parses_brand_manufacturer_spec():
     assert parsed["brand_name"] == "恩必普"
     assert parsed["manufacturer"] == "石药集团恩必普药业有限公司"
     assert parsed["specification"] == "100ml：丁苯酞25mg与氯化钠0.9g"
+
+
+def test_mepolizumab_unrestricted_years_only_cover_earlier_approvals():
+    nhi = main.NHI_DICT["美泊利珠单抗注射液|注射剂"]
+    cases = [
+        ("1.用于未充分控制的以血嗜酸性粒细胞升高为特征的慢性阻塞性肺疾病（COPD）成人患者的维持治疗；",
+         "慢性阻塞性肺疾病", "2025-12-16", "2027年进入"),
+        ("2.作为鼻内皮质类固醇的附加维持治疗药物，用于治疗全身性皮质类固醇和/或手术治疗无法充分控制疾病的慢性鼻窦炎伴鼻息肉（CRSwNP）成人患者；",
+         "慢性鼻窦炎伴鼻息肉", "2025-01-02", "2026年进入"),
+        ("3.用于成人和12岁及以上青少年重度嗜酸粒细胞性哮喘(SEA)的维持治疗；",
+         "哮喘", "2023-12-26", "2024年进入"),
+        ("4.用于成人嗜酸性肉芽肿性多血管炎（EGPA）。",
+         "嗜酸性肉芽肿性多血管炎", "2021-11", "2023年进入"),
+    ]
+    for full, short, appr, expected in cases:
+        assert main._insurance_result(nhi, full, short, appr) == expected
+
+
+def test_flatten_rule_validation_does_not_write_note():
+    data = {
+        "generic_name": "美泊利珠单抗注射液",
+        "products": [{
+            "generic_name": "美泊利珠单抗注射液",
+            "brand_name": "新可来",
+            "manufacturer": "葛兰素史克",
+            "origin_type": "原研",
+            "dosage_form": "注射剂",
+            "china_approval_date": "2021-11",
+            "indications": [{
+                "indication_short": "高嗜酸性粒细胞增多综合征",
+                "indication_full": "用于成人和12岁及以上青少年无明确的非血液学继发性病因的高嗜酸性粒细胞增多综合征（HES）的治疗",
+                "approval_country": "中国",
+                "approval_date": "2026-06",
+            }],
+            "nhsa_pdf_url": "",
+            "nhsa_ppt_url": "",
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows
+    assert rows[0]["insurance_status_text"] == "未纳入"
+    assert "不早于进医保" not in rows[0]["data_note"]

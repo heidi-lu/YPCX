@@ -404,7 +404,8 @@ def _derive_insurance_year(nhi_data: dict, ind_short: str, approval_date: str, i
     return "未纳入医保"
 
 
-def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str) -> str:
+def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str,
+                      approval_date: str = "") -> str:
     """这个适应症进医保的状态文字：哪年进的、有没有退出。
 
     输出形如 `2024年进入` / `2021年进入，2026年退出` / `未纳入`。
@@ -422,12 +423,16 @@ def _insurance_result(nhi_data: dict, ind_full: str, ind_name: str) -> str:
 
     full = str(ind_full or "")
     short = str(ind_name or "")
+    app_m = re.search(r"(\d{4})", str(approval_date or ""))
+    app_year = int(app_m.group(1)) if app_m else 0
     present: list[int] = []
     for year in years:
         raw = re.sub(r"\s+", "", str(timeline.get(str(year), "")))
-        # 「无限制」= 在目录内且不设支付限制
+        # 「无限制」只覆盖该年 1 月 1 日之前已获批的适应症；
+        # 后来新批的适应症不能靠历史年份的「无限制」追溯回首次进目录年。
         if raw in ("无限制", "无限"):
-            present.append(year)
+            if app_year and app_year < year:
+                present.append(year)
             continue
         clauses = _restriction_clauses(timeline.get(str(year), ""))
         # 先用完整适应症匹配；完整文本匹配不到，再用简称兜底。
@@ -1114,7 +1119,9 @@ def flatten_to_rows(data: dict) -> list:
                 ind_ins_status = "不适用"
             else:
                 nhi_obj = target_nhi if (is_generic and not has_nhsa_file) else local_nhi
-                ind_ins_status = (_insurance_result(nhi_obj, ind.get("indication_full", ""), match_name)
+                ind_ins_status = (_insurance_result(
+                                      nhi_obj, ind.get("indication_full", ""), match_name,
+                                      ind.get("approval_date", ""))
                                   if nhi_obj else "未纳入")
                 if is_generic and not has_nhsa_file and nhi_obj:
                     ind_ins_status = _clamp_indication_insurance_text(
@@ -1207,12 +1214,16 @@ def flatten_to_rows(data: dict) -> list:
                 if _year_of_text(ind_approval) >= ins_year:
                     ind_approval = ""
                     ind_approval_source = ""
-                    notes = "；".join(x for x in (notes, "适应症获批时间不早于进医保年份，已留空") if x)
+            # 2010 年前上市的老药只提示上市时间较早；具体矛盾日期按规则校验，不写成备注。
+            if old_drug and "上市时间较早" not in notes:
+                notes = "；".join(x for x in (notes, "该药品上市时间较早，信息需要进一步核实") if x)
             rows.append({**base,
                 "brand_name": row_brand,
                 "specification": normalize_specification(row_spec),
                 "china_approval_date": row_listing,
                 "data_note": notes,
+                "nhsa_pdf_url": "" if ind.get("_web_new") else base.get("nhsa_pdf_url", ""),
+                "nhsa_ppt_url": "" if ind.get("_web_new") else base.get("nhsa_ppt_url", ""),
                 "indication_short": ind_name, "indication_subtype": ind_subtype,
                 "_llm_indication": pi.get("_llm_indication", False),
                 "indication_full": ind_full or ind_name,
