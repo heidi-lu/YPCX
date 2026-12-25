@@ -139,7 +139,8 @@ def test_run_disease_search_structures_fields_and_citations(monkeypatch):
     assert result["fields"]["疾病症状"] == "喘息；气促"
     assert result["fields"]["确诊所需设备/检查"] == "肺功能检查；支气管激发试验"
     assert result["fields"]["优先就诊医院类型"] == "三级综合医院；呼吸专科医院"
-    assert result["fields"]["分型占比"] == "【S1】T2高表达 70%；T2低表达 30%\n【S2】过敏性哮喘约80%；非过敏性约20%"
+    assert result["fields"]["分型占比"] == "T2高表达 70%；T2低表达 30%\n过敏性哮喘约80%；非过敏性约20%"
+    assert "【S" not in result["fields"]["分型占比"]
     assert result["field_sources"]["分型占比"] == ["S1", "S2"]
     assert list(result["field_variants"]) == ["分型占比"]
     assert result["fields"]["全国患病人数"] == "1.2亿人"
@@ -284,3 +285,11 @@ def test_drug_pdf_info_prefers_untruncated_field_text(monkeypatch):
     assert result["fields"]["药品申报信息中提及疾病信息3"] == ""
     assert result["field_sources"]["药品申报信息中提及疾病信息1"] == ["S1"]
     assert result["sources"][0]["kind"] == "drug_pdf"
+
+
+def test_disease_prompt_rejects_risk_group_as_disease_type():
+    messages = disease_search._build_messages("慢性阻塞性肺疾病", [])
+    prompt = messages[-1]["content"]
+    assert "GOLD ABE 评估分组" in prompt
+    assert "不是疾病分型，也不是疾病分期" in prompt
+    assert "GOLD 1～4 级气流受限严重度属于“疾病分期”" in prompt

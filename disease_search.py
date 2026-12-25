@@ -562,6 +562,7 @@ used_sources 列出实际用到的资料编号。
 15. 同一字段如果不同来源给出了实质不同的说法（尤其是分型占比、治疗方案、治疗周期、就诊频率等）；流行病学与统计的 12 个字段除外，那些必须用 epidemiology 多行，详见规则 4、6），必须在 field_variants 中按来源分别列出所有不同版本；同一字段没有差异时只保留单一版本并合并来源编号，不要放进 field_variants。field_variants 的键必须是实际表头名称，sources 只写对应版本的来源编号。
 16. fields 中每个值必须是字符串，不要用数组、布尔值或数字；epidemiology 行的 12 个统计字段也都是字符串。
 17. 如果“流行病学与统计”的数字来自药品申报 PDF 的「所治疗疾病基本情况」且原文没有写明年份/口径，则对应 epidemiology 行的“统计年份”写 "未知"，“统计口径”写该 PDF 的文件名（来源标题中有）；原文明确写明年份或口径的照原文填写。其他来源未写年份的也写 "未知"，不要自己推断年份。
+18. “疾病分型”只填写真正的病因/病理/临床表型或分子分型（如慢性阻塞性肺疾病的慢性支气管炎型、肺气肿型及混合表型）。GOLD 1～4 级气流受限严重度属于“疾病分期”；GOLD ABE 评估分组是症状和急性加重风险的综合评估/治疗分组，不是疾病分型，也不是疾病分期，不得写进“疾病分型”或“疾病分期”（确有必要只写在“备注”）。其他疾病的危险分层、严重度评分、治疗线分组同理，不能当成分型。
 
 ===== 参考资料开始 =====
 {context}
@@ -927,15 +928,14 @@ def run_disease_search(name: str, raw_links=None) -> dict:
 
     field_variants = _normalise_field_variants(payload.get("field_variants"), valid_ids)
     for header, variants in field_variants.items():
-        lines: list[str] = []
         union_ids: list[str] = []
+        # 正文直接保存各来源版本原文，不混入机器标签；来源编号单独存 field_sources，
+        # 页面用可点击的来源链接展示，field_variants 保留逐版本来源对应关系。
         for variant in variants:
-            label = "、".join(variant["sources"]) if variant["sources"] else "来源未注明"
-            lines.append(f"【{label}】{variant['text']}")
             for sid in variant["sources"]:
                 if sid not in union_ids:
                     union_ids.append(sid)
-        fields[header] = "\n".join(lines)
+        fields[header] = "\n".join(variant["text"] for variant in variants)
         if union_ids:
             field_sources[header] = union_ids
 

@@ -358,10 +358,11 @@
                     <div v-else-if="result.fields['更新时间']">更新时间：{{ result.fields['更新时间'] }}</div>
                 </div>
             </div>
-            <div class="result-summary">{{ result.fields['疾病简介'] || '资料中没有找到疾病简介。' }}</div>
+            <div class="result-summary">{{ valueText('疾病简介') === '—' ? '资料中没有找到疾病简介。' : valueText('疾病简介') }}</div>
             <div class="field-cites summary-cites" v-if="citationsFor('疾病简介').length">
                 <span class="cite-label">疾病简介来源</span>
-                <a v-for="sid in citationsFor('疾病简介')" :key="sid" :href="'#source-' + sid" class="cite-chip">{{ sid }}</a>
+                <a v-for="sid in citationsFor('疾病简介')" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)"
+                   target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
             </div>
             <div class="result-actions">
                 <el-button v-if="isAdmin && !detailMode" type="success" :loading="saving" :disabled="!!savedId" @click="saveResult">
@@ -748,11 +749,14 @@
                 }
             };
 
+            const cleanSourceLabels = (value) => String(value ?? '')
+                .replace(/【\s*S\d+(?:\s*[、,，;；]\s*S\d+)*\s*】/g, '')
+                .trim();
             const valueText = (header) => {
                 if (!result.value) return "—";
                 const value = result.value.fields ? result.value.fields[header] : "";
                 if (value === null || value === undefined || String(value).trim() === "") return "—";
-                return value;
+                return cleanSourceLabels(value) || "—";
             };
             const citationsFor = (header) => {
                 if (!result.value || !result.value.field_sources) return [];
