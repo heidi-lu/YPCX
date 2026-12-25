@@ -235,6 +235,31 @@ def _bounds(day: dt_date) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
+_DISEASE_WEB_QUERY_SUFFIXES = (
+    " 诊疗指南 临床表现 诊断 治疗 用药",
+    " 中国 发病率 患病率 流行病学 统计",
+    " 疾病 分型 分期 各型占比 比例 症状 就诊科室 并发症",
+    " 英文缩写 英文名 高发人群 高发季节 预防 随访",
+    " 主要接诊科室 治疗周期 就诊频率 复诊 随访",
+)
+
+
+def _usage_scene(row, kind: str) -> str:
+    """用量行归属：优先新写入的 scene，旧数据按原有字段兼容判断。"""
+    scene = str(getattr(row, "scene", "") or "").strip().lower()
+    if scene in {"drug", "disease"}:
+        return scene
+    if kind == "llm":
+        return "disease" if str(getattr(row, "stage", "") or "") == "disease_search" else "drug"
+    if str(getattr(row, "drug", "") or "").strip():
+        return "drug"
+    query = str(getattr(row, "query", "") or "").strip()
+    if query.endswith(_DISEASE_WEB_QUERY_SUFFIXES):
+        return "disease"
+    # 目前网页搜索只服务药品和疾病两条业务线，其余旧的无标记记录归药品。
+    return "drug"
+
+
 def _summarize(db: Session, start: datetime, end: datetime) -> dict:
     rows = db.query(AuditLog).filter(AuditLog.created_at >= start, AuditLog.created_at < end).all()
     llm_rows = db.query(LlmUsage).filter(LlmUsage.created_at >= start, LlmUsage.created_at < end).all()
@@ -243,9 +268,25 @@ def _summarize(db: Session, start: datetime, end: datetime) -> dict:
     def is_ok(row):
         return (row.status or "ok") == "ok"
 
+    total_cost = sum(float(r.cost_cny or 0) for r in llm_rows) + sum(
+        float(r.cost_cny or 0) for r in search_rows
+    )
+    llm_disease_cost = sum(float(r.cost_cny or 0) for r in llm_rows if _usage_scene(r, "llm") == "disease")
+    llm_drug_cost = sum(float(r.cost_cny or 0) for r in llm_rows) - llm_disease_cost
+    search_disease_cost = sum(float(r.cost_cny or 0) for r in search_rows if _usage_scene(r, "search") == "disease")
+    search_drug_cost = sum(float(r.cost_cny or 0) for r in search_rows) - search_disease_cost
+    drug_queries = sum(1 for r in rows if r.action == "query")
+    disease_queries = sum(
+        1 for r in llm_rows if str(r.stage or "") == "disease_search" and is_ok(r)
+    )
+    drug_cost = llm_drug_cost + search_drug_cost
+    disease_cost = llm_disease_cost + search_disease_cost
+
     return {
         "active_users": len({r.user_id for r in rows if r.user_id}),
         "queries": sum(1 for r in rows if r.action == "query"),
+        "drug_queries": drug_queries,
+        "disease_queries": disease_queries,
         "results": sum(int(r.row_count or 0) for r in rows if r.action == "query" and is_ok(r)),
         "modifications": sum(1 for r in rows if r.action in MODIFY_ACTIONS and is_ok(r)),
         "approvals": sum(int(r.row_count or 1) for r in rows if r.action in APPROVE_ACTIONS and is_ok(r)),
@@ -256,10 +297,11 @@ def _summarize(db: Session, start: datetime, end: datetime) -> dict:
         "api_calls": len(llm_rows) + len(search_rows),
         "llm_calls": len(llm_rows),
         "search_calls": len(search_rows),
-        "cost_cny": round(
-            sum(float(r.cost_cny or 0) for r in llm_rows) + sum(float(r.cost_cny or 0) for r in search_rows),
-            4,
-        ),
+        "cost_cny": round(total_cost, 4),
+        "drug_cost_cny": round(drug_cost, 4),
+        "disease_cost_cny": round(disease_cost, 4),
+        "avg_drug_cost_cny": round(drug_cost / drug_queries, 4) if drug_queries else None,
+        "avg_disease_cost_cny": round(disease_cost / disease_queries, 4) if disease_queries else None,
     }
 
 

@@ -38,6 +38,7 @@ import catalog_source
 import dxy_source
 import nmpa_source
 import ypk39_source
+import yixue_source
 
 logger = logging.getLogger(__name__)
 scheduler = DrugDataScheduler(redis_client)
@@ -314,14 +315,18 @@ def _judge_origin_by_reg(reg_cat: str) -> str:
     
     # 治疗用生物制品明细
     if "生物制品" in clean_reg:
-        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "2.4类", "3.1类", "3.2类"]:
+        if cls in ["1类", "3.1类", "3.2类"]:
             return "原研"
+        if cls in ["2类", "2.1类", "2.2类", "2.3类", "2.4类"]:
+            return "改良型新药"
         if cls == "3.3类":
             return "仿制"
     # 化学药明细
     else:
-        if cls in ["1类", "2类", "2.1类", "2.2类", "2.3类", "2.4类", "5.1类"]:
+        if cls in ["1类", "5.1类"]:
             return "原研"
+        if cls in ["2类", "2.1类", "2.2类", "2.3类", "2.4类"]:
+            return "改良型新药"
         if cls in ["3类", "4类", "5.2类"]:
             return "仿制"
         
@@ -649,13 +654,30 @@ def _pdf_indication_section(pdf_bytes: bytes) -> str:
             )
     except Exception:  # noqa: BLE001
         return ""
+    # PDF 表格字段前有时带私有区图标（如“现行医保目录”前的徽标字符），先清掉再匹配
+    text = re.sub(r"[\ue000-\uf8ff]", "", text)
     m = re.search(
         r"说明书全部适应症(?:/功能主治)?\s*\n?(.*?)"
-        r"(?=\n\s*(?:说明书用法用量|说明书中联合用药|中国大陆首次上市时间|全球首个上市))",
+        r"(?=\n\s*(?:说明书用法用量|说明书中联合用药|中国大陆首次上市时间|全球首个上市|"
+        r"现行医保目录的医保支付范围))",
         text,
         re.S,
     )
     return re.sub(r"\s+", "", m.group(1)) if m else ""
+
+
+def _initial_indication_date_from_pdf(pdf_bytes: bytes, fallback_date: str = "") -> tuple[str, str]:
+    """最早申报年 PDF 的初始适应症段 + 首次上市时间。
+
+    最早申报年的 PDF 可能没有「中国大陆首次上市时间」，此时用最新官方
+    PDF/PPT 的药品级首次上市时间兜底；适应症名单仍只取最早申报年的那一段。
+    """
+    section = _pdf_indication_section(pdf_bytes)
+    info = _extract_pdf_key_info(pdf_bytes)
+    date = _validate_date(str(info.get("china_approval_date") or "").strip())
+    if not date:
+        date = _validate_date(str(fallback_date or "").strip())
+    return section, date
 
 
 def _fill_missing_approval_dates(products: list[dict], limit: int = 2) -> None:
@@ -755,6 +777,9 @@ def _fill_brand_from_metadata(products: list[dict]) -> None:
         search_mfr = normalize_manufacturer(result.manufacturer or "")
         if search_mfr and mfr not in search_mfr and search_mfr not in mfr:
             logger.info(f"🌐 本品商品名厂家不匹配，跳过: {generic} {brands[0]} {search_mfr} != {mfr}")
+            continue
+        if _brand_is_manufacturer_like(brands[0], mfr):
+            logger.info(f"🌐 本品商品名像厂家名，跳过: {generic} {brands[0]}")
             continue
         if not _brand_matches_generic(generic, brands[0]):
             continue
@@ -957,8 +982,16 @@ def _infer_origin_types(products: list[dict]) -> None:
                 prod["origin_type"] = "仿制"
 
 
+def _nmpa_origin_company(nmpa: dict) -> str:
+    """原研行厂家取生产单位；生产单位缺失时才退回上市许可持有人。"""
+    manufacturer = normalize_manufacturer(str((nmpa or {}).get("manufacturer") or ""))
+    if manufacturer:
+        return manufacturer
+    return normalize_manufacturer(str((nmpa or {}).get("holder") or ""))
+
+
 def _nmpa_origin_manufacturer(generic_name: str) -> str:
-    """NMPA 只判断境外最早；没有境外记录时，不用境内列表推原研。"""
+    """NMPA 原研：境外优先；无境外时用境内最早产品（排除改良型新药/仿制）。"""
     name = str(generic_name or "").strip()
     if not name:
         return ""
@@ -971,11 +1004,15 @@ def _nmpa_origin_manufacturer(generic_name: str) -> str:
         return ""
     if not hit.get("found"):
         return ""
-    if hit.get("scope") != "境外生产药品":
+    scope = str(hit.get("scope") or "")
+    if scope == "境外生产药品":
+        return _nmpa_origin_company(hit)
+    if scope != "境内生产药品":
         return ""
-    return normalize_manufacturer(
-        str(hit.get("manufacturer") or hit.get("holder") or "")
-    )
+    reg_type = _judge_origin_by_reg(str(hit.get("reg_category") or ""))
+    if reg_type in ("改良型新药", "仿制"):
+        return ""
+    return _nmpa_origin_company(hit)
 
 
 def _apply_nmpa_origin_preliminary(products: list[dict], generic_name: str) -> None:
@@ -998,6 +1035,122 @@ def _apply_nmpa_origin_preliminary(products: list[dict], generic_name: str) -> N
             prod["origin_type"] = "原研"
         else:
             prod["origin_type"] = "仿制"
+
+
+def _add_nmpa_originator(products: list[dict], drug_name: str, nmpa: dict | None = None) -> None:
+    """新药线第一步先建 NMPA 原研行。
+
+    后续 PDF/PPT 若是同一个药就合并进这行，若是其他剂型/厂家再新建行。
+    """
+    if nmpa is None:
+        nmpa, _ = _lookup_nmpa(drug_name)
+    if not nmpa.get("found"):
+        return
+    scope = str(nmpa.get("scope") or "")
+    reg_type = _judge_origin_by_reg(str(nmpa.get("reg_category") or ""))
+    if scope == "境外生产药品":
+        origin_type = "原研"
+    elif scope == "境内生产药品" and reg_type not in ("改良型新药", "仿制"):
+        origin_type = "原研"
+    else:
+        return
+
+    manufacturer = _nmpa_origin_company(nmpa)
+    if not manufacturer:
+        return
+    raw_form = str(nmpa.get("dosage_form") or "").strip()
+    if "原料药" in raw_form:
+        return
+    dosage_form = _normalize_dosage_form(raw_form) if raw_form else ""
+    product_name = str(nmpa.get("product_name") or "").strip() or drug_name
+    brand = _clean_brand_name(str(nmpa.get("brand_name") or ""))
+
+    for prod in products:
+        if not _same_generic(str(prod.get("generic_name") or ""), product_name):
+            continue
+        if normalize_manufacturer(str(prod.get("manufacturer") or "")) != manufacturer:
+            continue
+        existing_form = str(prod.get("dosage_form") or "").strip()
+        existing_form = _normalize_dosage_form(existing_form) if existing_form else ""
+        if dosage_form and existing_form and existing_form != dosage_form:
+            continue
+        if not prod.get("origin_type"):
+            prod["origin_type"] = origin_type
+        if not prod.get("brand_name") and brand:
+            prod["brand_name"] = brand
+        if not prod.get("_nmpa_reg_no"):
+            prod["_nmpa_reg_no"] = str(nmpa.get("reg_no") or "")
+        return
+
+    year = nmpa_source._reg_year(str(nmpa.get("reg_no") or ""))
+    approved = _validate_date(str(nmpa.get("approved_date") or ""))
+    date = approved
+    if approved and year:
+        m_year = re.match(r"(\d{4})", approved)
+        if m_year and int(m_year.group(1)) > year:
+            # NMPA 的「批准日期」是换证/发证日期，不能当首次批准时间
+            date = f"{year}年"
+    elif not approved:
+        date = f"{year}年" if year else ""
+    products.append({
+        "generic_name": product_name,
+        "brand_name": brand,
+        "manufacturer": manufacturer,
+        "origin_type": origin_type,
+        "origin_region": "进口" if scope == "境外生产药品" else "国产",
+        "price_market": "",
+        "china_approval_date": date,
+        "dosage_form": dosage_form,
+        "specification": str(nmpa.get("specification") or ""),
+        "indications": [],
+        "nhsa_pdf_url": "",
+        "nhsa_ppt_url": "",
+        "_from_nmpa": True,
+        "_nmpa_reg_no": str(nmpa.get("reg_no") or ""),
+    })
+    logger.info("🏛️ [NMPA] 补建原研行: %s / %s / %s（%s）",
+                product_name, brand, manufacturer, date or "年份未知")
+
+
+def _merge_pdf_into_originator(products: list[dict], prod: dict) -> bool:
+    """PDF/PPT 产品如果就是 NMPA 原研，合并进原研行，不另起一行。"""
+    if str(prod.get("origin_type") or "") == "改良型新药":
+        return False
+    mfr = normalize_manufacturer(str(prod.get("manufacturer") or ""))
+    raw_form = str(prod.get("dosage_form") or "").strip()
+    form = _normalize_dosage_form(raw_form) if raw_form else ""
+    for idx, base in enumerate(products):
+        if str(base.get("origin_type") or "") != "原研":
+            continue
+        if not _same_generic(
+            str(base.get("generic_name") or ""), str(prod.get("generic_name") or "")
+        ):
+            continue
+        base_mfr = normalize_manufacturer(str(base.get("manufacturer") or ""))
+        if mfr and base_mfr and mfr != base_mfr:
+            if mfr not in base_mfr and base_mfr not in mfr:
+                continue
+        base_form = str(base.get("dosage_form") or "").strip()
+        base_form = _normalize_dosage_form(base_form) if base_form else ""
+        if form and base_form and form != base_form:
+            continue
+        merged = dict(prod)
+        for key in (
+            "brand_name", "manufacturer", "dosage_form", "specification",
+            "china_approval_date", "origin_region", "data_note",
+        ):
+            if not str(merged.get(key) or "").strip() and base.get(key):
+                merged[key] = base[key]
+        merged["origin_type"] = "原研"
+        if not merged.get("nhsa_pdf_url"):
+            merged["nhsa_pdf_url"] = base.get("nhsa_pdf_url", "")
+        if not merged.get("nhsa_ppt_url"):
+            merged["nhsa_ppt_url"] = base.get("nhsa_ppt_url", "")
+        if base.get("_from_nmpa"):
+            merged["_from_nmpa"] = True
+        products[idx] = merged
+        return True
+    return False
 
 
 def _build_originator_from_baike(products: list[dict], generic_name: str) -> None:
@@ -1177,6 +1330,48 @@ def _disease_mentioned(text: str, key: str) -> bool:
     return key in text
 
 
+def _disease_mentioned_for_date(text: str, name: str) -> bool:
+    """获批日期回填用：INDICATION_DICTS=off 时也展开常见缩写。
+
+    生产环境关闭病名字典归一，但 PDF 里的“慢性阻塞性肺疾病（COPD）”仍要能
+    匹配 VLM 原始简称“慢阻肺”，否则会漏掉 PDF 表格里的获批时间。
+    """
+    if _disease_mentioned(text, name):
+        return True
+    expanded_text = str(text or "")
+    expanded_name = str(name or "")
+    for short, full in ABBREVIATIONS.items():
+        expanded_text = expanded_text.replace(short, full)
+        expanded_name = expanded_name.replace(short, full)
+    return _disease_mentioned(expanded_text, expanded_name)
+
+
+def _date_match_key(value: str) -> str:
+    """日期表文本/适应症全文做比较前的统一清洗。"""
+    text = str(value or "")
+    text = re.sub(
+        r"^(?:【\d+】|\[\d+\]|[（(]?\d{1,2}\s*[)）.、:：]|[①②③④⑤⑥⑦⑧⑨⑩])\s*",
+        "",
+        text,
+    )
+    text = re.sub(r"[\s（）()：:，,。.；;、·]+", "", text)
+    return re.sub(r"^(?:本品)?(?:适用于|用于)", "", text)
+
+
+def _indication_text_matches_date(text: str, ind: dict) -> bool:
+    """用适应症全文匹配日期表文本。
+
+    不能用简称直接匹配：PDF 里的背景段落也可能顺带提到 COPD/哮喘，
+    会把“注册证书到期时间”等日期误当成该适应症的获批时间。
+    """
+    full = _date_match_key(ind.get("indication_full") or "")
+    item = _date_match_key(text)
+    if full and item and len(full) >= 8 and len(item) >= 8:
+        return full in item or item in full
+    short = str(ind.get("indication_short") or "")
+    return bool(short and _disease_mentioned_for_date(text, short))
+
+
 def _orig_matches_row(orig: dict, full: str) -> bool:
     short = str(orig.get("indication_short") or "").strip()
     if short and _disease_mentioned(full, short):
@@ -1313,6 +1508,26 @@ def _disease_overlap(guide_name: str, text: str) -> bool:
     return len(head) == 3 and head in b
 
 
+def _ppt_guide_matches_disease(guide_name: str, indication_text: str) -> bool:
+    """PPT 指南页的病名匹配：去掉括号补充后必须整段包含，或共享至少 4 字病名。
+    不能沿用三分字前缀兜底（“嗜酸性”会把 EGPA 指南挂到 HES 行）。
+    """
+    def clean(value: str) -> str:
+        text = re.sub(r"\s+", "", str(value or "")).lower()
+        return re.sub(r"[\(（][^\)）]*[\)）]", "", text)
+
+    guide = clean(guide_name)
+    indication = clean(indication_text)
+    if not guide or not indication:
+        return False
+    if guide in indication or indication in guide:
+        return True
+    for size in range(min(12, len(guide), len(indication)), 3, -1):
+        if any(guide[i:i + size] in indication for i in range(0, len(guide) - size + 1)):
+            return True
+    return False
+
+
 def _attach_ppt_guidelines(ppt_guidelines: list[dict], indications: list[dict]) -> None:
     """把 PPT 抽到的指南按“指南自带的病名”挂到对应适应症上。"""
     for ind in indications:
@@ -1325,8 +1540,8 @@ def _attach_ppt_guidelines(ppt_guidelines: list[dict], indications: list[dict]) 
             guide_short = str(guide.get("indication_short") or "").strip()
             # 有病名就按病名对得上才算（指南自己写的是「慢性淋巴细胞白血病」，
             # 不能因为病名词典把 CLL 泛化成「淋巴瘤」就挂到滤泡性淋巴瘤上）
-            if guide_short and not (
-                _disease_overlap(guide_short, ind_short) or _disease_overlap(guide_short, full)
+            if guide_short and not _ppt_guide_matches_disease(
+                guide_short, ind_short + " " + full
             ):
                 continue
             collected.extend(_pick_guidelines([guide], full, guide_short))
@@ -1426,6 +1641,25 @@ def _enrich_official(products: list[dict]) -> None:
         nmpa = seen[generic]
         full_name = str(nmpa.get("product_name") or "").strip()
         brand = str(nmpa.get("brand_name") or "").strip() or str(prod.get("brand_name") or "").strip()
+        existing_mfr = normalize_manufacturer(str(prod.get("manufacturer") or ""))
+        nmpa_mfr = normalize_manufacturer(
+            str(nmpa.get("holder") or nmpa.get("manufacturer") or "")
+        )
+        existing_brand = _norm_brand(str(prod.get("brand_name") or ""))
+        nmpa_brand = _norm_brand(str(nmpa.get("brand_name") or ""))
+        conflict = bool(
+            (existing_mfr and nmpa_mfr and existing_mfr != nmpa_mfr
+             and existing_mfr not in nmpa_mfr and nmpa_mfr not in existing_mfr)
+            or (existing_brand and nmpa_brand and existing_brand != nmpa_brand
+                and existing_brand not in nmpa_brand and nmpa_brand not in existing_brand)
+        )
+        if nmpa and conflict:
+            logger.info(
+                "🏛️ [NMPA] %s 网页厂家/商品名与官方不一致，跳过覆盖: %s/%s <> %s/%s",
+                generic, prod.get("manufacturer"), prod.get("brand_name"),
+                nmpa.get("manufacturer") or nmpa.get("holder"), nmpa.get("brand_name"),
+            )
+            continue
         catalog = {}
         try:
             catalog = catalog_source.lookup(full_name or generic, brand) or {}
@@ -1434,8 +1668,7 @@ def _enrich_official(products: list[dict]) -> None:
         if nmpa:
             prod["generic_name"] = full_name or generic
             prod["brand_name"] = brand
-            prod["manufacturer"] = (normalize_manufacturer(str(nmpa.get("manufacturer") or ""))
-                                    or normalize_manufacturer(str(nmpa.get("holder") or ""))
+            prod["manufacturer"] = (nmpa_mfr
                                     or str(prod.get("manufacturer") or ""))
             prod["dosage_form"] = str(nmpa.get("dosage_form") or "").strip() or str(prod.get("dosage_form") or "")
             prod["specification"] = str(nmpa.get("specification") or "").strip() or str(prod.get("specification") or "")
@@ -1453,6 +1686,103 @@ def _enrich_official(products: list[dict]) -> None:
             if date:
                 prod["china_approval_date"] = f"不晚于{date[:4]}年"
                 prod["data_note"] = ""
+
+
+def _indication_full_key_for_output(ind: dict) -> str:
+    text = str(ind.get("indication_full") or ind.get("indication_short") or "")
+    text = re.sub(r"^(?:本品)?(?:也|还)?(?:适用于|用于)", "", text.strip())
+    return re.sub(r"[\s，,。；;：:、（）()\[\]【】•·\-—]+", "", text)
+
+
+def _indication_short_key_for_output(ind: dict) -> str:
+    short = str(ind.get("indication_short") or "").strip()
+    return _normalize_disease_with_dict(short) or short
+
+
+def _dedupe_product_indications(prod: dict) -> None:
+    """同一产品内：去掉标点差异的重复；再丢掉包含同简称小条的“合并全文”行。"""
+    items = [
+        ind for ind in (prod.get("indications") or [])
+        if str(ind.get("indication_short") or ind.get("indication_full") or "").strip()
+    ]
+    if len(items) < 2:
+        prod["indications"] = items
+        return
+
+    unique: list[dict] = []
+    seen: set[tuple] = set()
+    for ind in items:
+        key = (
+            _indication_short_key_for_output(ind),
+            str(ind.get("indication_subtype") or "").strip(),
+            _indication_full_key_for_output(ind),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(ind)
+
+    kept: list[dict] = []
+    for i, ind in enumerate(unique):
+        full_key = _indication_full_key_for_output(ind)
+        short_key = _indication_short_key_for_output(ind)
+        redundant = False
+        for j, other in enumerate(unique):
+            if i == j or _indication_short_key_for_output(other) != short_key:
+                continue
+            other_key = _indication_full_key_for_output(other)
+            if len(other_key) >= 8 and len(other_key) < len(full_key) and other_key in full_key:
+                redundant = True
+                break
+        if not redundant:
+            kept.append(ind)
+    prod["indications"] = kept
+
+
+def _is_pediatric_hbv_indication(ind: dict) -> bool:
+    full = re.sub(r"\s+", "", str(ind.get("indication_full") or ""))
+    return "HBV感染代偿性肝病" in full and "2岁至<18岁" in full
+
+
+def _normalize_indication_outputs(products: list[dict]) -> None:
+    """收尾：同产品去重；原研缺的儿童 HBV 适应症从同通用名产品补齐。"""
+    for prod in products:
+        _dedupe_product_indications(prod)
+
+    pediatric: dict[str, list[dict]] = {}
+    for prod in products:
+        generic = str(prod.get("generic_name") or "").strip()
+        for ind in prod.get("indications") or []:
+            if _is_pediatric_hbv_indication(ind):
+                pediatric.setdefault(generic, []).append(ind)
+
+    for prod in products:
+        if str(prod.get("origin_type") or "") != "原研":
+            continue
+        generic = str(prod.get("generic_name") or "").strip()
+        candidates = pediatric.get(generic) or []
+        if not candidates:
+            continue
+        existing = {
+            (_indication_short_key_for_output(ind), _indication_full_key_for_output(ind))
+            for ind in (prod.get("indications") or [])
+        }
+        seen_candidates: set[tuple] = set()
+        for candidate in candidates:
+            key = (
+                _indication_short_key_for_output(candidate),
+                _indication_full_key_for_output(candidate),
+            )
+            if key in seen_candidates:
+                continue
+            seen_candidates.add(key)
+            if key in existing:
+                continue
+            copied = dict(candidate)
+            copied["approval_date"] = ""
+            copied.pop("approval_source", None)
+            prod.setdefault("indications", []).append(copied)
+            existing.add(key)
 
 
 def _merge_duplicate_products(products: list[dict]) -> None:
@@ -1694,6 +2024,25 @@ def _fetch_vendor_manual(prod: dict) -> tuple[str, dict, bytes]:
     return "", {}, b""
 
 
+def _fill_brand_from_dxy_hit(prod: dict, hit: dict | None) -> None:
+    """NMPA 没填商品名时，用厂家匹配上的丁香说明书补；厂家对不上不补。"""
+    if not hit or str(prod.get("brand_name") or "").strip():
+        return
+    brand = _clean_brand_name(str(hit.get("brand_name") or ""))
+    if not brand or not _is_chinese_brand(brand):
+        return
+    if _brand_is_manufacturer_like(brand, str(prod.get("manufacturer") or "")):
+        return
+    generic = str(prod.get("generic_name") or "").strip()
+    if not _brand_matches_generic(generic, brand):
+        return
+    hit_mfr = normalize_manufacturer(str(hit.get("manufacturer") or ""))
+    row_mfr = normalize_manufacturer(str(prod.get("manufacturer") or ""))
+    if hit_mfr and row_mfr and not _same_company(hit_mfr, row_mfr):
+        return
+    prod["brand_name"] = brand
+
+
 def _fill_manual_links(products: list[dict]) -> None:
     """补说明书链接：官网 PDF > CDE > 丁香；39 不再提供说明书链接。"""
     vendor_budget = _VENDOR_MAX_PER_QUERY
@@ -1730,21 +2079,32 @@ def _fill_manual_links(products: list[dict]) -> None:
                 prod["manual_source"] = "cde"
         # 3) 丁香用药助手
         if not url:
-            try:
-                hit = dxy_source.search(generic, manufacturer)
-                if not hit:
-                    brand = str(prod.get("brand_name") or "").strip()
-                    if brand:
-                        hit = dxy_source.search(brand, manufacturer)
-                if hit and hit.get("url"):
-                    url = str(hit["url"])
-                    prod["manual_source"] = "dxy"
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("💊 [丁香] %s 说明书链接查询异常: %s", generic, exc)
+            hit = _dxy_search_leaflet(prod)
+            if hit:
+                _fill_brand_from_dxy_hit(prod, hit)
+            if hit and hit.get("url"):
+                url = str(hit["url"])
+                prod["manual_source"] = "dxy"
         if url:
             prod["manual_url"] = url
             if found:
                 prod["manual_file"] = found.get("manual_file", "")
+
+    # 仿制药没有自己的说明书：挂原研说明书，并明确标注「参考原研」
+    originator = next(
+        (p for p in products if p.get("origin_type") == "原研" and p.get("manual_url")),
+        None,
+    )
+    if not originator:
+        return
+    for prod in products:
+        if prod is originator or prod.get("manual_url"):
+            continue
+        if str(prod.get("origin_type") or "") != "仿制":
+            continue
+        prod["manual_url"] = str(originator.get("manual_url") or "")
+        prod["manual_source"] = "origin_ref"
+        _add_data_note(prod, "参考原研")
 
 
 _BAIKE_FORM_SUFFIXES = ("注射液", "片", "胶囊", "颗粒", "口服液", "散", "丸", "乳膏", "滴眼液", "栓", "凝胶")
@@ -1774,6 +2134,69 @@ def _clean_web_brand(value: str, generic_name: str) -> str:
     if generic_name and (generic_name in brand or brand in generic_name):
         return ""
     return brand
+
+
+def _brand_is_manufacturer_like(brand: str, manufacturer: str) -> bool:
+    """商品名里带着厂家名/公司属性时，不把它当商品名（如「上海吉利德」）。"""
+    b = re.sub(r"[\s®™（）()]", "", str(brand or "")).lower()
+    if not b:
+        return False
+    m = re.sub(r"[\s（）()]", "", normalize_manufacturer(str(manufacturer or ""))).lower()
+    if m and (m in b or b in m):
+        return True
+    return bool(re.search(r"(药业|制药|医药|公司|集团|生物科技|生物技术|生物制药)$", str(brand or "")))
+
+
+def _brand_from_drug_title(title: str, generic_name: str = "") -> str:
+    """从「通用名（商品名）」这种标题里取商品名，不把剂型/规格/厂家当品牌。"""
+    text = str(title or "")
+    candidates = re.findall(r"[（(]([^（）()]{1,12})[）)]", text)
+    match = re.search(r"(?:商品名|商品名称)[：:]\s*([^\s（(]{1,12})", text)
+    if match:
+        candidates.append(match.group(1))
+    for raw in candidates:
+        brand = _clean_brand_name(raw)
+        if not brand or not _is_chinese_brand(brand) or not _is_plausible_brand(brand):
+            continue
+        if generic_name and (brand in generic_name or generic_name in brand):
+            continue
+        if re.search(r"(药业|制药|医药|公司|集团|生物科技|生物技术|生物制药"
+                     r"|上海|北京|天津|广州|江苏|浙江|广东|山东|安徽|四川|吉林)", brand):
+            continue
+        return brand
+    return ""
+
+
+def _add_data_note(prod: dict, note: str) -> None:
+    note = str(note or "").strip()
+    if not note:
+        return
+    parts = [x.strip() for x in re.split(r"[；;]", str(prod.get("data_note") or "")) if x.strip()]
+    if note in parts:
+        return
+    parts.append(note)
+    prod["data_note"] = "；".join(parts)
+
+
+def _dxy_search_leaflet(prod: dict) -> dict | None:
+    """按商品名/厂家找丁香说明书；找不到就返回 None，绝不退回第一条。"""
+    generic = str(prod.get("generic_name") or "").strip()
+    brand = str(prod.get("brand_name") or "").strip()
+    manufacturer = str(prod.get("manufacturer") or "").strip()
+    attempts = []
+    if brand:
+        attempts.append(brand)
+    if generic and generic not in attempts:
+        attempts.append(generic)
+    for name in attempts:
+        try:
+            hit = dxy_source.search(name, manufacturer, brand=brand, strict=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("💊 [丁香] %s 搜索异常: %s", name, exc)
+            continue
+        if hit and hit.get("url"):
+            return hit
+    return None
 
 
 def _indication_key(item: dict) -> str:
@@ -1843,6 +2266,13 @@ def _build_product_from_web(generic_name: str, products: list[dict]) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("💊 [用药助手] 抓取失败 %s: %s", full_name, exc)
 
+    # 2.1) 医学百科：说明书全文页，DXY 失败时补适应症/用法用量
+    yixue = None
+    try:
+        yixue = yixue_source.fetch_drug(full_name, brand=brand)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("📚 [医学百科] 抓取失败 %s: %s", full_name, exc)
+
     # 3) 百科：先拿 NMPA 的商品名查（安道生），查不到再按通用名 + 剂型变体挨个试
     approval_date = ""
     names = ([brand] if brand else []) + _baike_name_variants(full_name)
@@ -1866,20 +2296,26 @@ def _build_product_from_web(generic_name: str, products: list[dict]) -> None:
         ypk_manual = str(ypk.get("manual_url") or "").strip()
         if not brand:
             brand = _clean_web_brand(str(ypk.get("title", "")), generic_name)
+    if not brand and yixue:
+        brand = _clean_web_brand(str(yixue.get("brand_cn") or ""), generic_name)
+    if not ypk_usage and yixue:
+        ypk_usage = str(yixue.get("usage") or "").strip()
 
-    # 4) 网搜摘要：上市时间兜底；适应症只接受 CDE 说明书 / 丁香用药助手
+    # 4) 网搜摘要：上市时间兜底；适应症只接受 CDE 说明书 / 丁香用药助手 / 医学百科
     web = _collect_web_indications(full_name, "")
     # 说明书那句「对 A、B、C 有较好的疗效」直接拆出来的病名最全，优先用；
     # 大模型只用来补它没覆盖到的
     parsed: list[str] = []
-    # 只有用药助手可参与这里的适应症解析
-    for source_text in (str((dxy or {}).get("indications") or ""),):
+    for source_text in (
+        str((dxy or {}).get("indications") or ""),
+        "；".join(str(name) for name in (yixue or {}).get("indications") or []),
+    ):
         for name in _parse_indications_from_text(source_text):
             if name not in parsed:
                 parsed.append(name)
     indications = [{"indication_short": n, "indication_full": n,
                     "approval_country": "中国", "approval_date": ""} for n in parsed]
-    # 适应症只接受 CDE 说明书 / 丁香用药助手；没有就留空，不用百科/39/网搜摘要硬填。
+    # 适应症只接受 CDE 说明书 / 丁香用药助手 / 医学百科；没有就留空，不用百度百科/39/网搜摘要硬填。
     brand = brand or web["brand"]
     manufacturer = manufacturer or web["manufacturer"]
     source = ""
@@ -1978,8 +2414,18 @@ def _parse_indications_from_text(text: str) -> list[str]:
       对乳腺癌、睾丸肿瘤…及骨肉瘤均有一定的疗效」
     → 恶性淋巴瘤 / 急性或慢性淋巴细胞白血病 / 多发性骨髓瘤 / 乳腺癌 / … / 骨肉瘤
     """
+    raw = str(text or "")
+    numbered_parts = _split_numbered_sections(raw)
+    if len(numbered_parts) > 1:
+        numbered: list[str] = []
+        for part in numbered_parts:
+            short = _short_from_numbered_section(part)
+            if short and _looks_like_disease(short) and short not in numbered:
+                numbered.append(short)
+        if numbered:
+            return numbered
     names: list[str] = []
-    for clause in re.split(r"[。；;\n]", str(text or "")):
+    for clause in re.split(r"[。；;\n]", raw):
         cleaned = _clean_indication_text(clause)
         if not cleaned:
             continue
@@ -2163,13 +2609,12 @@ def _base_indications_for_generic(products: list[dict]) -> list[dict]:
     ]
 
 
-MAX_GENERIC_ROWS = 5
+MAX_GENERIC_ROWS = 3
 
 
 def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_brands: set,
-                            copy_indications: bool = True,
-                            skip_if_over: int | None = None) -> dict:
-    """按 NMPA「境内生产药品」的厂家建档，最多建 MAX_GENERIC_ROWS 家。
+                            copy_indications: bool = True) -> dict:
+    """按 NMPA「境内生产药品」的厂家建档，按批准年份从早到晚最多建 MAX_GENERIC_ROWS 家。
 
     官方数据只给「企业 + 批准文号 + 年份 + 剂型 + 规格（+ 商品名，有就带）」，
     其余字段（适应症、用法用量等）参考已有行，并在 data_note 里写「参考其他仿制药」，
@@ -2178,9 +2623,9 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
     """
     info = {"added": 0, "total": 0, "truncated": False}
     try:
-        kwargs = {"skip_if_over": skip_if_over} if skip_if_over is not None else {}
         data = nmpa_source.list_domestic(
-            generic_name, max_details=MAX_GENERIC_ROWS, **kwargs)
+            # 多取几家：原研厂家也在境内列表里，会被 known_mfrs 跳过
+            generic_name, max_details=MAX_GENERIC_ROWS + 4)
     except nmpa_source.NmpaError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -2190,8 +2635,6 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
     total = int((data or {}).get("total") or len(rows))
     info["total"] = total
     if not rows:
-        if skip_if_over is not None and int((data or {}).get("search_total") or 0) > skip_if_over:
-            info["skipped"] = True
         return info
 
     def _pick_reference() -> tuple[dict, str]:
@@ -2217,24 +2660,31 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
         for i in (reference.get("indications") or [])
         if i.get("indication_short") and i.get("approval_country", "中国") == "中国"
     ]
-    if copy_indications and not ref_inds:
-        return info
-
     known_mfrs = {normalize_manufacturer(p.get("manufacturer") or "") for p in products}
+    known_regs = {str(p.get("_nmpa_reg_no") or "").strip() for p in products}
     known_brands = {str(p.get("brand_name") or "") for p in products} | set(existing_brands or set())
     for row in rows:
+        if info["added"] >= MAX_GENERIC_ROWS:
+            break
+        reg_no = str(row.get("reg_no") or "").strip()
+        if reg_no and reg_no in known_regs:
+            # 同一条 NMPA 记录已经建过原研行，不能再当仿制药建第二行
+            continue
+        if "原料药" in str(row.get("dosage_form") or ""):
+            continue
         mfr = normalize_manufacturer(str(row.get("manufacturer") or ""))
         if mfr in known_mfrs:
             continue
-        if _judge_origin_by_reg(str(row.get("reg_category") or "")) == "原研":
+        if _judge_origin_by_reg(str(row.get("reg_category") or "")) in ("原研", "改良型新药"):
             continue
         brand = _clean_brand_name(str(row.get("brand_name") or ""))
         if brand and (brand in known_brands or not _is_plausible_brand(brand) or not _is_chinese_brand(brand)):
             brand = ""
         year = row.get("year")
         date = f"{year}年" if isinstance(year, int) and 1950 <= year <= 2100 else ""
+        row_generic = str(row.get("product_name") or "").strip() or generic_name
         products.append({
-            "generic_name": generic_name,
+            "generic_name": row_generic,
             "brand_name": brand,
             "manufacturer": mfr,
             "origin_type": "仿制",
@@ -2247,30 +2697,31 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
             "nhsa_ppt_url": "",
             # NMPA 官方建档的行：后面 _enrich_official 不能再拿通用名去覆盖厂家/原研类型
             "_from_nmpa": True,
+            "_nmpa_reg_no": reg_no,
             # 只有真的照抄了适应症才标「参考原研/参考其他仿制药」；
             # 老药线没抄（copy_indications=False）就不标，免得挂在上市时间下面误导
             "data_note": note if (copy_indications and ref_inds) else "",
         })
         known_brands.add(brand)
         known_mfrs.add(mfr)
+        if reg_no:
+            known_regs.add(reg_no)
         info["added"] += 1
         logger.info("🌐 [NMPA] 建档仿制药: %s / %s / %s / %s（%s）",
-                    generic_name, brand or "商品名待补", mfr, date or "年份未知", note)
+                    row_generic, brand or "商品名待补", mfr, date or "年份未知", note)
     info["truncated"] = total > info["added"] and total > MAX_GENERIC_ROWS
     if info["truncated"]:
         logger.info("🌐 [NMPA] %s 仿制药共 %d 家，本次只建 %d 行", generic_name, total, info["added"])
     return info
 
 
-def _add_latest_generics(products: list[dict], generic_name: str, cutoff: str, existing_brands: set,
-                         skip_if_over: int | None = None) -> dict:
+def _add_latest_generics(products: list[dict], generic_name: str, cutoff: str, existing_brands: set) -> dict:
     """补仿制药：先按 NMPA 境内厂家建档，一家都建不出来才退回网搜。"""
     empty = {"added": 0, "total": 0, "truncated": False}
     if not products or not generic_name:
         return empty
-    kwargs = {"skip_if_over": skip_if_over} if skip_if_over is not None else {}
-    info = _add_generics_from_nmpa(products, generic_name, existing_brands, **kwargs)
-    if info["added"] or info.get("skipped"):
+    info = _add_generics_from_nmpa(products, generic_name, existing_brands)
+    if info["added"]:
         return info
     hits = ds_search(f"{generic_name} 最新获批 仿制药 生物类似药 NMPA {cutoff}", 5)
     if not hits:
@@ -2585,7 +3036,9 @@ def _fill_from_dxy_list(products: list[dict]) -> None:
         if not chosen:
             continue
         brand = _clean_brand_name(str(chosen.get("brand_name") or ""))
-        if not prod.get("brand_name") and brand and _is_chinese_brand(brand):
+        brand_mfr = str(prod.get("manufacturer") or chosen.get("manufacturer") or "")
+        if (not prod.get("brand_name") and brand and _is_chinese_brand(brand)
+                and not _brand_is_manufacturer_like(brand, brand_mfr)):
             prod["brand_name"] = brand
         if not prod.get("manufacturer") and chosen.get("manufacturer"):
             prod["manufacturer"] = normalize_manufacturer(str(chosen["manufacturer"]))
@@ -2717,10 +3170,10 @@ def _merge_baike_indications(prod: dict, indications: list) -> None:
 
 
 def _supplement_public_sources(products: list[dict]) -> int:
-    """说明书补充链：CDE → 用药助手 → 百度百科（适应症最后兜底）；39 不参与适应症。
+    """说明书补充链：CDE → 用药助手 → 医学百科 → 百度百科（适应症最后兜底）；39 不参与适应症。
 
     只给没有医保局材料或材料不完整的行补；完整档带 _skip_manual，不进来。
-    已有字段不覆盖，只补空；适应症顺序是 CDE 说明书 → 丁香用药助手 → 百度百科。
+    已有字段不覆盖，只补空；适应症顺序是 CDE 说明书 → 丁香用药助手 → 医学百科 → 百度百科。
     """
     filled = 0
     for prod in products or []:
@@ -2771,7 +3224,9 @@ def _supplement_public_sources(products: list[dict]) -> int:
 
         # 2) 用药助手
         try:
-            hit = dxy_source.search(full_name, manufacturer) or (dxy_source.search(brand, manufacturer) if brand else None)
+            hit = _dxy_search_leaflet(prod)
+            if hit:
+                _fill_brand_from_dxy_hit(prod, hit)
             info = dxy_source.fetch(hit["url"]) if hit else None
             if info:
                 _merge_indications_from_text(
@@ -2784,7 +3239,26 @@ def _supplement_public_sources(products: list[dict]) -> int:
         if _material_is_complete(prod):
             continue
 
-        # 3) 百度百科
+        # 3) 医学百科
+        try:
+            yixue = yixue_source.fetch_drug(generic, brand=brand)
+            if yixue:
+                if not str(prod.get("brand_name") or "").strip() and yixue.get("brand_cn"):
+                    prod["brand_name"] = _clean_web_brand(str(yixue.get("brand_cn") or ""), generic)
+                if not _has_valid_indications(prod) and yixue.get("indications"):
+                    _merge_indications_from_text(
+                        prod,
+                        "；".join(str(name) for name in yixue.get("indications") or []),
+                        str(yixue.get("usage") or ""),
+                    )
+                    logger.info("📚 [医学百科] 补适应症: %s -> %d 条",
+                                generic, len(prod.get("indications") or []))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("📚 [医学百科补充] %s 失败: %s", generic, exc)
+        if _material_is_complete(prod):
+            continue
+
+        # 4) 百度百科
         try:
             names = ([brand] if brand else []) + _baike_name_variants(full_name)
             for variant in dict.fromkeys(names):
@@ -2806,16 +3280,27 @@ def _supplement_public_sources(products: list[dict]) -> int:
         if _material_is_complete(prod):
             continue
 
-        # 4) 39 药品通
+        # 5) 39 药品通
         try:
             ypk = ypk39_source.fetch(brand) if brand else None
             if not ypk:
                 ypk = ypk39_source.fetch(full_name)
             if ypk:
-                if not str(prod.get("manufacturer") or "").strip() and ypk.get("manufacturer"):
+                row_mfr = str(prod.get("manufacturer") or "").strip()
+                ypk_mfr = str(ypk.get("manufacturer") or "").strip()
+                if not row_mfr and ypk_mfr:
                     prod["manufacturer"] = normalize_manufacturer(str(ypk.get("manufacturer") or ""))
-                if not str(prod.get("brand_name") or "").strip() and ypk.get("title"):
-                    prod["brand_name"] = _clean_web_brand(str(ypk.get("title") or ""), generic)
+                    row_mfr = str(prod.get("manufacturer") or "").strip()
+                mfr_ok = bool(
+                    not row_mfr
+                    or (ypk_mfr and _same_company(row_mfr, ypk_mfr))
+                )
+                if not str(prod.get("brand_name") or "").strip() and ypk.get("title") and mfr_ok:
+                    guess = _brand_from_drug_title(str(ypk.get("title") or ""), generic)
+                    if not guess:
+                        guess = _clean_web_brand(str(ypk.get("title") or ""), generic)
+                    if guess and not _brand_is_manufacturer_like(guess, row_mfr):
+                        prod["brand_name"] = guess
                 # 39 只补厂家/商品名等，不提供说明书链接，也不参与适应症解析。
         except Exception as exc:  # noqa: BLE001
             logger.warning("💊 [39补充] %s 失败: %s", generic, exc)
@@ -2880,7 +3365,7 @@ def _apply_old_drug_rule(products: list[dict], nmpa: dict, domestic_total: int) 
         return False
     domestic = [
         p for p in products
-        if p.get("origin_type") != "原研" and p.get("_from_nmpa")
+        if p.get("origin_type") not in ("原研", "改良型新药") and p.get("_from_nmpa")
     ]
     domestic.sort(key=lambda p: (
         re.search(r"(\d{4})", str(p.get("china_approval_date") or "")).group(1)
@@ -2890,7 +3375,10 @@ def _apply_old_drug_rule(products: list[dict], nmpa: dict, domestic_total: int) 
     keep = {id(p) for p in domestic[:3]}
     kept = [
         p for p in products
-        if not (p.get("origin_type") != "原研" and p.get("_from_nmpa"))
+        if not (
+            p.get("origin_type") not in ("原研", "改良型新药")
+            and p.get("_from_nmpa")
+        )
         or id(p) in keep
     ]
     products[:] = kept
@@ -2915,15 +3403,18 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
     nmpa, name_used = _lookup_nmpa(generic_name)
     if nmpa.get("found"):
         scope = str(nmpa.get("scope") or "")
+        reg_type = _judge_origin_by_reg(str(nmpa.get("reg_category") or ""))
         # 持有人常写成「————」，归一后为空时退回生产厂商
-        manufacturer = (normalize_manufacturer(str(nmpa.get("manufacturer") or ""))
-                        or normalize_manufacturer(str(nmpa.get("holder") or "")))
+        manufacturer = _nmpa_origin_company(nmpa)
         products.append({
             # 显示名用官方产品名（不同写法由官方数据纠正，不靠我们猜）
             "generic_name": str(nmpa.get("product_name") or "").strip() or generic_name,
             "brand_name": _clean_brand_name(str(nmpa.get("brand_name") or "")),
             "manufacturer": manufacturer,
-            "origin_type": "原研" if scope == "境外生产药品" else "",
+            "origin_type": (
+                "原研" if scope == "境外生产药品"
+                else ("改良型新药" if reg_type == "改良型新药" else "")
+            ),
             "origin_region": "进口" if scope == "境外生产药品" else ("国产" if scope else ""),
             "china_approval_date": "",
             "dosage_form": str(nmpa.get("dosage_form") or ""),
@@ -2932,6 +3423,7 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
             "nhsa_pdf_url": "",
             "nhsa_ppt_url": "",
             "_from_nmpa": True,
+            "_nmpa_reg_no": str(nmpa.get("reg_no") or ""),
         })
         generic_name = products[0]["generic_name"]
     if not products:
@@ -2942,17 +3434,12 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
             "nhsa_pdf_url": "", "nhsa_ppt_url": "",
         })
     emit(82, "NMPA 建档（境内厂家）")
-    overseas_found = bool(nmpa.get("found") and nmpa.get("scope") == "境外生产药品")
-    search_total = int(nmpa.get("search_total") or 0)
-    if not overseas_found and search_total > 10:
-        logger.info("🏛️ [NMPA] %s 没有境外原研且境内 %d 条，跳过境内列表，转 PDF/PPT/CDE/网搜", generic_name, search_total)
-        info = {"added": 0, "total": search_total, "truncated": True}
-    else:
-        info = _add_generics_from_nmpa(products, generic_name, set(), copy_indications=False)
+    info = _add_generics_from_nmpa(products, generic_name, set(), copy_indications=False)
     _infer_origin_types(products)
+    _apply_nmpa_origin_preliminary(products, generic_name)
     emit(86, "查官网说明书")
     _fill_manual_from_pdf(products)
-    emit(86, "补充说明书（CDE/用药助手/百科/39）")
+    emit(86, "补充说明书（CDE/用药助手/医学百科/百科/39）")
     _supplement_public_sources(products)
     emit(86, "补原研商品名/厂家/规格（丁香列表）")
     _fill_from_dxy_list(products)
@@ -2988,9 +3475,13 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
         finally:
             for ind, original in restored:
                 ind["indication_full"] = original
+    _normalize_indication_outputs(products)
     old_drug = _apply_old_drug_rule(products, nmpa, int(info.get("total") or 0))
     if old_drug:
-        info["added"] = max(0, len([p for p in products if p.get("_from_nmpa") and p.get("origin_type") != "原研"]))
+        info["added"] = max(0, len([
+            p for p in products
+            if p.get("_from_nmpa") and p.get("origin_type") not in ("原研", "改良型新药")
+        ]))
         info["truncated"] = True
     logger.info("📄 %s 老药线建档完成：%d 行（仿制药共 %d 家）",
                 generic_name, len(products), info["total"])
@@ -3006,7 +3497,67 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
     }
 
 
-def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indications: list[dict] | None = None) -> dict:
+_VARIANT_SUFFIX_RE = re.compile(r"(?:[α-ωΑ-Ω]+)?-\d+[A-Za-z]?")
+
+
+def _variant_query_names(drug_name: str, nmpa: dict | None) -> list[str]:
+    """基础名同时命中 -2a/-2b 等多个亚型时，拆成多个查询名。
+
+    只有“查询名是基础名、NMPA 产品名多出 -数字+字母 后缀”才拆；
+    奥马珠单抗α 这种单纯希腊字母后缀仍按同一药处理。
+    """
+    product_name = str((nmpa or {}).get("product_name") or "").strip()
+    base = nmpa_source._core(drug_name)
+    core = nmpa_source._core(product_name)
+    if (
+        not base
+        or not core
+        or core == base
+        or not core.startswith(base)
+        or not _VARIANT_SUFFIX_RE.fullmatch(core[len(base):])
+    ):
+        return [drug_name]
+    names: list[str] = []
+    for candidate in nmpa_source.lookup_variants(drug_name) or []:
+        name = str(candidate.get("product_name") or "").strip()
+        variant = nmpa_source._core(name) or name
+        if variant and variant not in names:
+            names.append(variant)
+    return names if len(names) > 1 else [drug_name]
+
+
+def _combine_variant_results(base_name: str, parts: list[dict]) -> dict:
+    products: list[dict] = []
+    generics_total = 0
+    generics_added = 0
+    generics_truncated = False
+    query_name_used = ""
+    for part in parts:
+        products.extend(part.get("products") or [])
+        generics_total += int(part.get("generics_total") or 0)
+        generics_added += int(part.get("generics_added") or 0)
+        generics_truncated = generics_truncated or bool(part.get("generics_truncated"))
+        if not query_name_used:
+            query_name_used = str(part.get("query_name_used") or "")
+    _merge_duplicate_products(products)
+    return {
+        "generic_name": base_name,
+        "drug_type": "生物药/化学药",
+        "products": products[:MAX_PRODUCTS],
+        "generics_total": generics_total,
+        "generics_added": generics_added,
+        "generics_truncated": generics_truncated,
+        "query_name_used": query_name_used,
+        "fetch_time": datetime.now().strftime("%Y-%m-%d"),
+    }
+
+
+def _fetch_new_drug_impl(
+    drug_name: str,
+    progress_callback=None,
+    known_indications: list[dict] | None = None,
+    _allow_variant_expansion: bool = True,
+) -> dict:
     emit = lambda p, s: progress_callback(p, s) if progress_callback else None
 
     # 药名按原样用；只有原名在医保局/NMPA 查不到时，才用「编码层归一」的名字再试
@@ -3014,9 +3565,24 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
 
     # NMPA 是第一步：先拿官方商品名/持有人/剂型/规格，后面所有来源都围绕它校正
     emit(5, "NMPA 查询")
-    _lookup_nmpa(drug_name)
+    first_nmpa, _ = _lookup_nmpa(drug_name)
     if cde_source.browser_error():
         raise RuntimeError(cde_source.browser_error())
+
+    if _allow_variant_expansion:
+        variant_names = _variant_query_names(drug_name, first_nmpa)
+        if len(variant_names) > 1:
+            emit(5, f"NMPA 识别到 {len(variant_names)} 个亚型，分别建档")
+            parts = [
+                _fetch_new_drug_impl(
+                    variant_name,
+                    progress_callback,
+                    known_indications,
+                    _allow_variant_expansion=False,
+                )
+                for variant_name in variant_names
+            ]
+            return _combine_variant_results(drug_name, parts)
 
     emit(10, "获取医保局文件")
     files_list = scheduler.get_or_fetch("nhsa_pdf", drug_name, lambda dn, fg, ek: find_drug_files(dn)) or []
@@ -3137,6 +3703,12 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     all_extracted_products = []
     existing_brands = set()
     existing_china_inds = set()
+    # 第一步 NMPA 已经拿到原研：先建原研行。后面 PDF 若是同一个药就合并，
+    # 若是颗粒/口服溶液等其他产品再新建行。
+    _add_nmpa_originator(all_extracted_products, drug_name, first_nmpa)
+    for _prod in all_extracted_products:
+        if _prod.get("brand_name"):
+            existing_brands.add(str(_prod["brand_name"]))
 
     # ================= 第一步：官方建档 =================
     for _group_id, files in grouped_files.items():
@@ -3202,9 +3774,9 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                 # 只有最初申报年的「说明书全部适应症」才对应初始适应症，
                 # 它的获批时间可用该年首次上市时间；后面的年份不能拿这个日期套新适应症。
                 if (hf.get("year") or 0) == earliest_year:
-                    info = _extract_pdf_key_info(hb)
-                    initial_date = str(info.get("china_approval_date") or "").strip()
-                    section = _pdf_indication_section(hb)
+                    section, initial_date = _initial_indication_date_from_pdf(
+                        hb, str(res.get("china_approval_date") or "").strip()
+                    )
                     if initial_date and section:
                         key = (section, initial_date)
                         if key not in seen_dates:
@@ -3257,6 +3829,9 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
             if alias in raw_mfr.lower():
                 final_mfr = standard_name
                 break
+        if brand and final_mfr and _brand_is_manufacturer_like(brand, final_mfr):
+            logger.warning("📄 忽略像厂家名的商品名: %s / %s", brand, final_mfr)
+            brand = ""
         origin_type = _judge_origin_by_reg(res.get("registration_category", ""))
         
         origin_region = _judge_origin_region(
@@ -3394,21 +3969,31 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
                 existing_china_inds.add(plan_ind["indication_short"])
             logger.info("📄 [PPT医保申报] 补拟申请调出适应症: %s / %s", final_name, body[:40])
 
-        # 用申报材料「新增适应症」表里的获批时间回填（按病名匹配，匹配不上就留空）
+        # 用申报材料「新增适应症」表里的获批时间回填（按适应症全文匹配，匹配不上就留空）
+        # 同一适应症命中多条时取日期最新的。
+        date_by_idx: dict[int, str] = {}
         for item in res.get("new_indication_dates") or []:
             text = str(item.get("text") or "")
             # 表格里的日期也要过校验：实测出现过 2028-03-19 这种未来日期
             date = _validate_date(str(item.get("date") or ""))
             if not text or not date:
                 continue
-            for ind in cleaned_inds:
+            for idx, ind in enumerate(cleaned_inds):
                 if ind.get("approval_date"):
                     continue
-                short = str(ind.get("indication_short") or "")
-                if short and (_disease_mentioned(text, short) or _disease_covered(short, [{"indication_short": text}])):
-                    ind["approval_date"] = date
-                    logger.info("📅 新增适应症获批时间: %s / %s -> %s", final_name, short, date)
-                    break
+                if not _indication_text_matches_date(text, ind):
+                    continue
+                if date > date_by_idx.get(idx, ""):
+                    date_by_idx[idx] = date
+        for idx, date in date_by_idx.items():
+            ind = cleaned_inds[idx]
+            if ind.get("approval_date"):
+                continue
+            ind["approval_date"] = date
+            logger.info(
+                "📅 新增适应症获批时间: %s / %s -> %s",
+                final_name, ind.get("indication_short") or "", date,
+            )
         if res.get("guidelines"):
             _attach_ppt_guidelines(res["guidelines"], cleaned_inds)
 
@@ -3432,7 +4017,8 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
             # 申报材料里写的参照药品（生物类似药才有），供百科补原研时使用
             "_reference_brand": res.get("reference_brand", "")
         }
-        all_extracted_products.append(prod)
+        if not _merge_pdf_into_originator(all_extracted_products, prod):
+            all_extracted_products.append(prod)
 
     # PDF/PPT 注册分类已经给出原研/仿制的，保持不动；没有给出的才用 NMPA 初步判断
     _apply_nmpa_origin_preliminary(all_extracted_products, drug_name)
@@ -3477,12 +4063,8 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     # ================= 第二步：仿制药先走 NMPA 建档 → CDE 说明书 =================
     # 不再先「网搜商品名」：NMPA 境内生产药品又快又准（厂家/批准文号/年份/剂型/规格/商品名）
     emit(82, "仿制药：NMPA 建档")
-    has_originator = any(
-        str(p.get("origin_type") or "") == "原研" for p in all_extracted_products
-    )
     generics_info = _add_latest_generics(
-        all_extracted_products, primary_generic_name, _recent_cutoff(), existing_brands,
-        skip_if_over=None if has_originator else 10)
+        all_extracted_products, primary_generic_name, _recent_cutoff(), existing_brands)
     emit(84, "仿制药：CDE 说明书")
     _enrich_generic_manuals(all_extracted_products)
 
@@ -3493,7 +4075,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     if incomplete_products:
         emit(85, "补厂家官网说明书")
         _fill_manual_from_pdf(incomplete_products)
-        emit(85, "补充说明书（CDE/用药助手/百科）")
+        emit(85, "补充说明书（CDE/用药助手/医学百科/百科）")
         _supplement_public_sources(incomplete_products)
 
     # ================= 第二步之后：网搜查漏补缺 =================
@@ -3721,6 +4303,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
 
     # 所有产品/适应症（含网搜、百科生成的）都齐了之后再统一清洗简称/分型
     _regex_short_cleanup(all_extracted_products)
+    _normalize_indication_outputs(all_extracted_products)
     _mark_low_source_products(all_extracted_products)
 
     _fill_missing_approval_dates(all_extracted_products)
@@ -3728,7 +4311,7 @@ def _fetch_new_drug_impl(drug_name: str, progress_callback=None, known_indicatio
     return {
         "generic_name": drug_name, "drug_type": "生物药/化学药",
         "products": all_extracted_products[:MAX_PRODUCTS],
-        # 仿制药提示：境内共几家、这次建了几家、是否被 5 家上限截断
+        # 仿制药提示：境内共几家、这次建了几家、是否被 3 家上限截断
         "generics_total": int((generics_info or {}).get("total") or 0),
         "generics_added": int((generics_info or {}).get("added") or 0),
         "generics_truncated": bool((generics_info or {}).get("truncated")),

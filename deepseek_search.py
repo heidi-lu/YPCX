@@ -64,7 +64,7 @@ def _finish(query: str, results: list, started: float, provider: str, status: st
     return results
 
 
-def search(query: str, max_results: int = 5, retries: int = 2, provider: str = "deepseek"):
+def search(query: str, max_results: int = 5, retries: int = 2, provider: str = "deepseek", detail: bool = False):
     started = time.monotonic()
     if not SEARCH_API_KEY:
         logger.error("[搜索] SEARCH_API_KEY 未配置，所有网页搜索将返回空！")
@@ -94,14 +94,20 @@ def search(query: str, max_results: int = 5, retries: int = 2, provider: str = "
                 return _finish(query, [], started, provider, status="error")
 
             raw_results = data.get("results", []) or data.get("data", {}).get("results", [])
-            results = [
-                {
+            results = []
+            for r in raw_results[:max_results]:
+                item = {
                     "title": r.get("title", ""),
                     "url": r.get("url") or r.get("link", ""),
                     "content": r.get("content") or r.get("snippet") or r.get("summary", ""),
                 }
-                for r in raw_results[:max_results]
-            ]
+                if detail:
+                    # 疾病检索需要 search 返回的完整摘要（content 常为空）。
+                    item["summary"] = r.get("summary") or ""
+                    item["snippet"] = r.get("snippet") or ""
+                    item["site_name"] = r.get("site_name") or ""
+                    item["date"] = r.get("date") or ""
+                results.append(item)
             return _finish(query, results, started, provider)
         except Exception as e:
             if attempt == retries:

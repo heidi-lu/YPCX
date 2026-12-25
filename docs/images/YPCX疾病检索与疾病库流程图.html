@@ -1,0 +1,176 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>YPCX疾病检索与疾病库流程图</title><style>html,body{margin:0;padding:0;background:#f8fafc;overflow:hidden}svg{display:block}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" width="1680" height="3400" viewBox="0 0 1680 3400">
+<defs>
+<marker id="arrow-64748b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/></marker>
+<marker id="arrow-2563eb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/></marker>
+<marker id="arrow-16a34a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/></marker>
+<marker id="arrow-d97706" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d97706"/></marker>
+<marker id="arrow-7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/></marker>
+</defs>
+<rect x="0" y="0" width="1680" height="3400" fill="#f8fafc"/>
+<text x="840.0" y="55" font-size="42" fill="#0f172a" font-weight="700" text-anchor="middle">YPCX 疾病检索与疾病库流程图</text>
+<text x="840.0" y="93" font-size="17.5" fill="#64748b" font-weight="400" text-anchor="middle">2026-12-25 当前实现 · 精确查库 → 多源检索 → 原文证据 → 快照展示 → 人工更新</text>
+<text x="840.0" y="120" font-size="14.5" fill="#64748b" font-weight="400" text-anchor="middle">不摘编原文｜来源直达 URL｜审核历史与资料刷新分离</text>
+<rect x="600" y="140" width="480" height="54" rx="27" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="1.6"/>
+<text x="840" y="174" font-size="20" fill="#ffffff" font-weight="700" text-anchor="middle">进入疾病信息页（登录用户）</text>
+<line x1="840" y1="194" x2="840" y2="220" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow-64748b)"/>
+<rect x="470" y="224" width="740" height="84" rx="14" fill="#ffffff" stroke="#f59e0b" stroke-width="2"/>
+<text x="840" y="258" font-size="21" fill="#78350f" font-weight="700" text-anchor="middle">先查库：GET /diseases/lookup?name=输入病名</text>
+<text x="840" y="288" font-size="15" fill="#92400e" font-weight="400" text-anchor="middle">在库精确匹配：规范化后比病名 / 别名 / 英文缩写 / 疾病编码，不做模糊 OR</text>
+<line x1="840" y1="308" x2="840" y2="335" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow-64748b)"/>
+<path d="M 840 335 L 1150 405 L 840 475 L 530 405 Z" fill="#fffbeb" stroke="#f59e0b" stroke-width="2"/>
+<text x="840" y="400" font-size="21" fill="#78350f" font-weight="700" text-anchor="middle">在库精确命中？</text>
+<text x="840" y="433" font-size="15" fill="#92400e" font-weight="400" text-anchor="middle">命中即直达已保存资料，不调用在线检索</text>
+<path d="M 530 405 L 380 405 L 380 520" fill="none" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow-16a34a)"/>
+<path d="M 1150 405 L 1250 405 L 1250 520" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#arrow-d97706)"/>
+<rect x="70" y="520" width="520" height="188" rx="14" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/>
+<text x="94" y="553" font-size="19.5" fill="#166534" font-weight="700" text-anchor="start">命中 → 在库直达（不再在线搜索）</text>
+<text x="94" y="587" font-size="14.6" fill="#166534" font-weight="400" text-anchor="start">GET /diseases/{id}：48 业务字段 + 展示快照</text>
+<text x="94" y="612" font-size="14.6" fill="#166534" font-weight="400" text-anchor="start">与搜索结果共用同一套分组卡片、统计表和来源链接</text>
+<text x="94" y="637" font-size="14.6" fill="#166534" font-weight="400" text-anchor="start">旧记录无快照：只用 48 字段简化展示，不报错</text>
+<text x="94" y="662" font-size="14.6" fill="#166534" font-weight="400" text-anchor="start">要刷新资料：管理员在疾病库点「更新」</text>
+<rect x="920" y="520" width="650" height="98" rx="14" fill="#fffbeb" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="944" y="553" font-size="19.5" fill="#78350f" font-weight="700" text-anchor="start">未命中 → 进入在线疾病检索</text>
+<text x="944" y="581.0" font-size="14.8" fill="#92400e" font-weight="400" text-anchor="start">POST /diseases/search → run_disease_search(name)</text>
+<line x1="1250" y1="618" x2="1250" y2="750" stroke="#d97706" stroke-width="2.4" marker-end="url(#arrow-d97706)"/>
+<path d="M 330 708 L 330 730 L 46 730 L 46 2125 L 118 2125" fill="none" stroke="#16a34a" stroke-width="2.6" marker-end="url(#arrow-16a34a)"/>
+<text x="470" y="724" font-size="13.5" fill="#15803d" font-weight="600" text-anchor="start">命中直接看库内资料</text>
+<rect x="100" y="750" width="1480" height="1140" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.8"/>
+<path d="M 116 750 L 1564 750 Q 1580 750 1580 766 L 1580 802 L 100 802 L 100 766 Q 100 750 116 750 Z" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.6"/>
+<text x="126" y="785" font-size="22" fill="#0f172a" font-weight="700" text-anchor="start">B · 在线疾病检索（只返回结果，不自动写疾病库）</text>
+<text x="1558" y="784" font-size="14.5" fill="#475569" font-weight="400" text-anchor="end">run_disease_search · 多源证据 + LLM 整理 + 确定性后处理</text>
+<rect x="130" y="835" width="330" height="178" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
+<text x="154" y="868" font-size="19.5" fill="#0f172a" font-weight="700" text-anchor="start">① 收录官方资料</text>
+<text x="154" y="902" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">内置指南 / 论文登记表</text>
+<text x="154" y="927" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">按病名匹配标题或高频页</text>
+<text x="154" y="952" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">摘录原文页并标记来源</text>
+<text x="154" y="977" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">可选用户链接仍兼容 API</text>
+<rect x="485" y="835" width="345" height="178" rx="14" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/>
+<text x="509" y="868" font-size="19.5" fill="#166534" font-weight="700" text-anchor="start">② 药品申报 PDF（NHSA）</text>
+<text x="509" y="902" font-size="14.5" fill="#166534" font-weight="400" text-anchor="start">候选药须适应症/医保限制对症</text>
+<text x="509" y="927" font-size="14.5" fill="#166534" font-weight="400" text-anchor="start">先读缓存，再按药名查原文</text>
+<text x="509" y="952" font-size="14.5" fill="#166534" font-weight="400" text-anchor="start">最多 3 个不同药品</text>
+<text x="509" y="977" font-size="14.5" fill="#166534" font-weight="400" text-anchor="start">仅取原文，不改写、不摘要</text>
+<rect x="855" y="835" width="330" height="178" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
+<text x="879" y="868" font-size="19.5" fill="#0f172a" font-weight="700" text-anchor="start">③ 百科补充</text>
+<text x="879" y="902" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">百度百科 WAP / 医学百科</text>
+<text x="879" y="927" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">仅辅助：科室 / 治疗周期 / 就诊频率</text>
+<text x="879" y="952" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">不用于统计数字</text>
+<text x="879" y="977" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">读取失败仅记 warning</text>
+<rect x="1210" y="835" width="340" height="178" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
+<text x="1234" y="868" font-size="19.5" fill="#0f172a" font-weight="700" text-anchor="start">④ DeepSeek 网页搜索</text>
+<text x="1234" y="902" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">5 组固定 query，取摘要</text>
+<text x="1234" y="927" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">跨组轮取；最多 12 条来源</text>
+<text x="1234" y="952" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">去重、字符预算裁剪</text>
+<text x="1234" y="977" font-size="14.5" fill="#334155" font-weight="400" text-anchor="start">用量 scene=disease 单列</text>
+<line x1="295" y1="1013" x2="295" y2="1032" stroke="#64748b" stroke-width="2"/>
+<line x1="657" y1="1013" x2="657" y2="1032" stroke="#64748b" stroke-width="2"/>
+<line x1="1020" y1="1013" x2="1020" y2="1032" stroke="#64748b" stroke-width="2"/>
+<line x1="1380" y1="1013" x2="1380" y2="1032" stroke="#64748b" stroke-width="2"/>
+<line x1="295" y1="1032" x2="1380" y2="1032" stroke="#64748b" stroke-width="2"/>
+<line x1="840" y1="1032" x2="840" y2="1050" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow-64748b)"/>
+<rect x="180" y="1052" width="1320" height="62" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+<text x="840" y="1090" font-size="17" fill="#1e40af" font-weight="700" text-anchor="middle">证据汇总并编号 S1…Sn · 总预算 MAX_TOTAL_CHARS=56,000 · PDF 专属原文另存 field_text，不受模型预算截断</text>
+<line x1="840" y1="1114" x2="840" y2="1142" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow-64748b)"/>
+<rect x="190" y="1145" width="1300" height="104" rx="14" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.8"/>
+<text x="840" y="1180" font-size="21" fill="#5b21b6" font-weight="700" text-anchor="middle">LLM 整理：deepseek-chat · stage=disease_search · JSON 模式</text>
+<text x="840" y="1210" font-size="15.5" fill="#4c1d95" font-weight="400" text-anchor="middle">只依据给定来源 → 48 个业务字段 + field_sources + field_variants + epidemiology + used_sources</text>
+<text x="840" y="1235" font-size="14.5" fill="#6d28d9" font-weight="400" text-anchor="middle">无依据字段留空；禁止用模型自带知识补答案</text>
+<line x1="840" y1="1249" x2="840" y2="1288" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrow-7c3aed)"/>
+<rect x="140" y="1290" width="1400" height="596" rx="14" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.8"/>
+<path d="M 156 1290 L 1524 1290 Q 1540 1290 1540 1306 L 1540 1342 L 140 1342 L 140 1306 Q 140 1290 156 1290 Z" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.6"/>
+<text x="166" y="1325" font-size="21.5" fill="#4c1d95" font-weight="700" text-anchor="start">确定性后处理（模型输出不能直接入库）</text>
+<text x="1518" y="1324" font-size="14.5" fill="#6d28d9" font-weight="400" text-anchor="end">引用、编码、治疗药名补充、统计口径全部由系统校验</text>
+<rect x="160" y="1368" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="184" y="1401" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">来源引用与多版本</text>
+<text x="184" y="1438" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">只保留有效 S 编号；逐字段校验引用</text>
+<text x="184" y="1466" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">同文合并来源；异文写入 field_variants</text>
+<text x="184" y="1494" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">fields 多源文本带【Sx】前缀</text>
+<text x="184" y="1522" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">统计冲突按来源/口径各占一行</text>
+<rect x="616" y="1368" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="640" y="1401" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">药品申报信息专属字段</text>
+<text x="640" y="1438" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">按 drug_pdf 来源顺序填信息1/2/3</text>
+<text x="640" y="1466" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">直接取 field_text 原文，不改写摘要</text>
+<text x="640" y="1494" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">新版取「疾病基本情况」；旧版无栏目才全文</text>
+<text x="640" y="1522" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">300 字或 4395 字都完整保留，不截断</text>
+<rect x="1072" y="1368" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="1096" y="1401" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">PDF 选药：适应症准入</text>
+<text x="1096" y="1438" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">先由已入库药品适应症/医保限制筛对症药</text>
+<text x="1096" y="1466" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">不能因材料提到合并症就选药（如卒中→糖尿病）</text>
+<text x="1096" y="1494" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">同药排序：栏目命中 &gt; 提及次数 &gt; 年份</text>
+<text x="1096" y="1522" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">美泊利珠 EGPA 取 2022 原文，不盲目取最新</text>
+<rect x="160" y="1620" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="184" y="1653" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">疾病编码（确定性）</text>
+<text x="184" y="1690" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">内置 34,708 条主要编码字典</text>
+<text x="184" y="1718" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">病名 / 缩写 / 别名 → 结构变体匹配</text>
+<text x="184" y="1746" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">模型完全不参与疾病编码生成</text>
+<text x="184" y="1774" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">无命中留空；多候选写入 warning</text>
+<rect x="616" y="1620" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="640" y="1653" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">治疗药品名称：药品表补充</text>
+<text x="640" y="1690" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">模型结果之后，读本地已入库且未删除药品</text>
+<text x="640" y="1718" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">按查询名/结果名/别名匹配适应症文本</text>
+<text x="640" y="1746" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">只追加通用名，不覆盖已有治疗类别与药名</text>
+<text x="640" y="1774" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">按药品核心名去重；不伪造 S 编号引用</text>
+<rect x="1072" y="1620" width="430" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="1096" y="1653" font-size="19.3" fill="#5b21b6" font-weight="700" text-anchor="start">统计与返回值校验</text>
+<text x="1096" y="1690" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">人数/台数等统一数字与单位格式</text>
+<text x="1096" y="1718" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">缺失统计年份补「未知」；口径缺补 PDF 名</text>
+<text x="1096" y="1746" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">系统字段覆盖模型输出：ID/编码/审核等</text>
+<text x="1096" y="1774" font-size="14.55" fill="#4c1d95" font-weight="400" text-anchor="start">返回 warnings、filled_count、elapsed_ms、model</text>
+<line x1="840" y1="1886" x2="840" y2="1925" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrow-7c3aed)"/>
+<rect x="120" y="1925" width="1440" height="330" rx="14" fill="#ffffff" stroke="#38bdf8" stroke-width="1.8"/>
+<path d="M 136 1925 L 1544 1925 Q 1560 1925 1560 1941 L 1560 1977 L 120 1977 L 120 1941 Q 120 1925 136 1925 Z" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1.6"/>
+<text x="146" y="1960" font-size="22" fill="#0f172a" font-weight="700" text-anchor="start">C · 检索结果返回与展示（不自动保存）</text>
+<text x="1538" y="1959" font-size="14.5" fill="#475569" font-weight="400" text-anchor="end">返回字段与来源元数据完整带给前端</text>
+<rect x="160" y="1995" width="1360" height="54" rx="10" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.3"/>
+<text x="184" y="2029" font-size="14.4" fill="#0c4a6e" font-weight="600" text-anchor="start">返回：query · disease_name · fields(48) · field_sources · field_variants · epidemiology · code_match · sources · warnings · filled_count · elapsed_ms · generated_at · model</text>
+<rect x="160" y="2068" width="650" height="160" rx="14" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.6"/>
+<text x="184" y="2101" font-size="19.5" fill="#075985" font-weight="700" text-anchor="start">页面展示（搜索 / 在库查看共用）</text>
+<text x="184" y="2135" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">Hero：疾病名称、英文缩写、大类、疾病简介与来源</text>
+<text x="184" y="2161" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">分组卡片：基本信息、药品申报、分型就诊、治疗、统计、备注</text>
+<text x="184" y="2187" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">统计多行表每行带来源；字段来源 / 变体直接跳原 URL</text>
+<text x="184" y="2213" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">底部参考来源：内置官方资料 / 药品申报PDF / 百科 / 网搜</text>
+<rect x="840" y="2068" width="680" height="160" rx="14" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.6"/>
+<text x="864" y="2101" font-size="19.5" fill="#075985" font-weight="700" text-anchor="start">当前结果动作</text>
+<text x="864" y="2135" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">在线结果仅前端内存；刷新即丢，未保存不写 diseases</text>
+<text x="864" y="2161" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">管理员可点「保存到疾病库」；所有登录用户可导出</text>
+<text x="864" y="2187" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">导出当前结果：POST /diseases/search/export → fields 单行</text>
+<text x="864" y="2213" font-size="14.7" fill="#0c4a6e" font-weight="400" text-anchor="start">在库命中走 GET /diseases/{id}，不会重新调用在线检索</text>
+<line x1="840" y1="2255" x2="840" y2="2295" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow-64748b)"/>
+<rect x="180" y="2298" width="1320" height="160" rx="14" fill="#f0fdf4" stroke="#4ade80" stroke-width="1.9"/>
+<text x="840" y="2336" font-size="22" fill="#166534" font-weight="700" text-anchor="middle">D · 保存到疾病库（管理员）</text>
+<text x="840" y="2372.0" font-size="15.4" fill="#166534" font-weight="400" text-anchor="middle">POST /diseases：fields + display_snapshot 一次提交；生成 D#### 疾病ID；默认审核状态待审核</text>
+<text x="840" y="2399.5" font-size="15.4" fill="#166534" font-weight="400" text-anchor="middle">写 diseases 的 48 个业务字段 + disease_display_snapshots 展示快照（来源/变体/统计多行/URL/模型等）</text>
+<text x="840" y="2427.0" font-size="15.4" fill="#166534" font-weight="400" text-anchor="middle">旧数据没有快照可读但只能简化展示；重新保存或更新后才有完整来源链接与多行统计</text>
+<line x1="840" y1="2458" x2="840" y2="2485" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow-16a34a)"/>
+<rect x="100" y="2490" width="1480" height="800" rx="14" fill="#ffffff" stroke="#a78bfa" stroke-width="1.8"/>
+<path d="M 116 2490 L 1564 2490 Q 1580 2490 1580 2506 L 1580 2542 L 100 2542 L 100 2506 Q 100 2490 116 2490 Z" fill="#ede9fe" stroke="#a78bfa" stroke-width="1.6"/>
+<text x="126" y="2525" font-size="22" fill="#0f172a" font-weight="700" text-anchor="start">E · 疾病库管理、查看与更新</text>
+<text x="1558" y="2524" font-size="14.5" fill="#475569" font-weight="400" text-anchor="end">48 列浏览 · 多选导出 · 管理员维护</text>
+<rect x="140" y="2565" width="660" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="164" y="2598" font-size="19.2" fill="#5b21b6" font-weight="700" text-anchor="start">疾病库列表与多选导出（不设批量入库/删除）</text>
+<text x="164" y="2631" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">GET /diseases?q=&amp;category=&amp;review_status=&amp;limit=&amp;offset=</text>
+<text x="164" y="2660" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">48 列固定宽度；疾病名称列下方显示更新标注</text>
+<text x="164" y="2689" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">复选框仅用于选中导出：有勾选时按钮显示「导出选中 Excel/CSV」</text>
+<text x="164" y="2718" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">POST /diseases/export-selected {ids,format} → 只含勾选行</text>
+<text x="164" y="2747" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">未勾选：GET /diseases/export → 当前筛选的全部疾病</text>
+<rect x="830" y="2565" width="720" height="228" rx="14" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/>
+<text x="854" y="2598" font-size="19.2" fill="#5b21b6" font-weight="700" text-anchor="start">查看 / 删除 / 导入导出</text>
+<text x="854" y="2631" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">查看：GET /diseases/{id} → 与搜索页共用结果渲染</text>
+<text x="854" y="2660" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">响应含 48 字段 + display_snapshot + refreshed_at</text>
+<text x="854" y="2689" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">旧记录无快照 → 简化展示，来源区可为空但不报错</text>
+<text x="854" y="2718" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">删除：DELETE /diseases/{id}，同时删对应展示快照</text>
+<text x="854" y="2747" font-size="14.6" fill="#4c1d95" font-weight="400" text-anchor="start">管理员：导入 xlsx/csv 与下载模板；普通用户只读、可导出</text>
+<rect x="170" y="2822" width="1340" height="170" rx="14" fill="#fff7ed" stroke="#fb923c" stroke-width="1.9"/>
+<text x="840" y="2858" font-size="22" fill="#9a3412" font-weight="700" text-anchor="middle">管理员「更新」：重新在线检索并原位刷新这条疾病</text>
+<text x="840" y="2893.0" font-size="15.4" fill="#9a3412" font-weight="400" text-anchor="middle">确认 → POST /diseases/{id}/refresh → run_disease_search(原疾病名称)</text>
+<text x="840" y="2920.5" font-size="15.4" fill="#9a3412" font-weight="400" text-anchor="middle">覆盖检索生成的字段；保留原「审核状态」和「备注」；写 updated_time / updated_by</text>
+<text x="840" y="2948.0" font-size="15.4" fill="#9a3412" font-weight="400" text-anchor="middle">写入或替换展示快照，refreshed_at=本次时间 → 列表与详情标注「YYYY年M月D日更新此条信息」</text>
+<rect x="170" y="3008" width="1340" height="226" rx="14" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.6"/>
+<text x="194" y="3041" font-size="19.2" fill="#5b21b6" font-weight="700" text-anchor="start">数据边界与兼容</text>
+<text x="194" y="3076" font-size="14.7" fill="#4c1d95" font-weight="400" text-anchor="start">展示快照独立成表；48 个业务字段与导出列不变，快照只用于还原来源 / 版本 / 统计多行</text>
+<text x="194" y="3105" font-size="14.7" fill="#4c1d95" font-weight="400" text-anchor="start">在线检索 / 导出当前结果不写库；只有保存或更新才写数据库</text>
+<text x="194" y="3134" font-size="14.7" fill="#4c1d95" font-weight="400" text-anchor="start">所有外部资料必须保留来源 URL；资料无依据的字段留空，不编造</text>
+<text x="194" y="3163" font-size="14.7" fill="#4c1d95" font-weight="400" text-anchor="start">普通用户：搜索、查看、导出；管理员：保存、更新、删除、导入及账号管理</text>
+<text x="840.0" y="3338" font-size="14.2" fill="#64748b" font-weight="400" text-anchor="middle">依据：disease_routes.py · disease_search.py · drug_pdf_text.py · disease_codes.py · disease.html · schema 48 字段</text>
+<text x="840.0" y="3365" font-size="13.5" fill="#94a3b8" font-weight="400" text-anchor="middle">生成脚本：scripts/build_disease_flowchart.py · 由同一份代码逻辑输出 SVG / HTML / PNG</text>
+</svg></body></html>

@@ -1,0 +1,315 @@
+"""疾病信息接口的定向测试。使用真实库但只清理自己的 PYTEST_ 数据。"""
+from __future__ import annotations
+
+from io import BytesIO
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
+
+import main
+from db import SessionLocal
+from disease_schema import HEADERS
+from models import AuditLog, Disease, DiseaseDisplaySnapshot, User, UserSession
+
+ADMIN = "pytest_disease_admin"
+PASSWORD = "pytest-pass-123"
+PREFIX = "PYTEST_DISEASE_"
+XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _cleanup_all():
+    with SessionLocal() as session:
+        ids = [user.id for user in session.query(User).filter(User.username.like("pytest_disease_%")).all()]
+        if ids:
+            session.query(UserSession).filter(UserSession.user_id.in_(ids)).delete(synchronize_session=False)
+        session.query(User).filter(User.id.in_(ids)).delete(synchronize_session=False)
+        disease_ids = [row.disease_id for row in session.query(Disease).filter(Disease.disease_name.like(f"{PREFIX}%")).all()]
+        if disease_ids:
+            session.query(DiseaseDisplaySnapshot).filter(
+                DiseaseDisplaySnapshot.disease_id.in_(disease_ids)
+            ).delete(synchronize_session=False)
+        session.query(Disease).filter(Disease.disease_name.like(f"{PREFIX}%")).delete(synchronize_session=False)
+        session.query(AuditLog).filter(AuditLog.username.like("pytest_disease_%")).delete(synchronize_session=False)
+        session.commit()
+
+
+@pytest.fixture(scope="module")
+def admin_client():
+    import auth
+
+    _cleanup_all()
+    with TestClient(main.app) as client:
+        with SessionLocal() as session:
+            auth.create_user(session, ADMIN, PASSWORD, "admin", must_change_password=False)
+        login = client.post("/auth/login", json={"username": ADMIN, "password": PASSWORD})
+        assert login.status_code == 200, login.text
+        client.headers.update({"X-CSRF-Token": login.json()["csrf_token"]})
+        yield client
+    _cleanup_all()
+
+
+def test_disease_crud_search_export_template(admin_client):
+    name = f"{PREFIX}高血压"
+    payload = {
+        "疾病名称": name,
+        "疾病编码": f"{name}_code",
+        "疾病别名": "原发性高血压, 高血压病",
+        "英文缩写": "HTN",
+        "疾病大类": "心血管系统疾病",
+        "疾病分期": "1期、2期",
+        "分型占比": "1型 60%；2型 40%",
+        "疾病症状": "头晕、头痛",
+        "疾病确诊方式": "结合病史和检查",
+        "确诊所需设备/检查": "血压计；心电图",
+        "优先就诊医院类型": "三级综合医院；心血管专科医院",
+        "主要治疗方式": "药物治疗、生活方式干预",
+        "治疗方案": "早期以生活方式干预和药物治疗为主",
+        "治疗手术名称": "介入手术",
+        "是否存在特定机构开展": "是",
+        "全国发病人数": "12,345",
+        "全国患病人数": "2.5万",
+        "患病率": "约 20%",
+        "统计年份": "2024",
+        "患者量": "50万人",
+        "审核状态": "待审核",
+        "备注": "定向测试",
+    }
+    response = admin_client.post("/diseases", json=payload)
+    assert response.status_code == 200, response.text
+    created = response.json()
+    assert list(created) == HEADERS
+    assert created["疾病ID"].startswith("D")
+    assert created["疾病别名"] == "原发性高血压；高血压病"
+    assert created["疾病症状"] == "头晕；头痛"
+    assert created["分型占比"] == "1型 60%；2型 40%"
+    assert created["确诊所需设备/检查"] == "血压计；心电图"
+    assert created["优先就诊医院类型"] == "三级综合医院；心血管专科医院"
+    assert created["英文缩写"] == "HTN"
+    assert "ICD-11编码" not in created
+    assert "来源名称" not in created and "来源URL" not in created
+    assert created["主要治疗方式"] == "药物治疗；生活方式干预"
+    assert created["治疗方案"] == "早期以生活方式干预和药物治疗为主"
+    assert created["治疗手术名称"] == "介入手术"
+    assert created["是否存在特定机构开展"] == 1
+    assert created["全国发病人数"] == "1.2345万人"
+    assert created["全国患病人数"] == "2.5万人"
+    assert created["患者量"] == "50万人"
+    disease_id = created["疾病ID"]
+
+    single = admin_client.get(f"/diseases/{disease_id}")
+    assert single.status_code == 200, single.text
+    assert single.json()["疾病名称"] == name
+
+    listing = admin_client.get("/diseases", params={"q": "高血压病"})
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body["total"] == 1
+    assert body["items"][0]["疾病ID"] == disease_id
+
+    by_category = admin_client.get("/diseases", params={"category": "心血管系统疾病"})
+    assert by_category.status_code == 200
+    assert any(item["疾病ID"] == disease_id for item in by_category.json()["items"])
+
+    patched = admin_client.patch(f"/diseases/{disease_id}", json={
+        "审核状态": "已通过",
+        "疾病别名": "高血压,HTN",
+    })
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["审核状态"] == "已通过"
+    assert patched.json()["疾病别名"] == "高血压；HTN"
+
+    exported = admin_client.get("/diseases/export", params={"format": "xlsx", "q": name})
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith(XLSX_MEDIA)
+    workbook = load_workbook(BytesIO(exported.content))
+    sheet = workbook.active
+    assert [cell.value for cell in sheet[1]] == HEADERS
+    assert sheet.max_row == 2
+    assert sheet.cell(row=2, column=HEADERS.index("疾病名称") + 1).value == name
+    workbook.close()
+
+    template = admin_client.get("/diseases/template")
+    assert template.status_code == 200
+    template_book = load_workbook(BytesIO(template.content))
+    assert [cell.value for cell in template_book.active[1]] == HEADERS
+    assert template_book.active.max_row == 1
+    template_book.close()
+
+    deleted = admin_client.delete(f"/diseases/{disease_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted"] == disease_id
+    assert admin_client.get(f"/diseases/{disease_id}").status_code == 404
+
+
+def test_disease_import_json_and_xlsx(admin_client):
+    rows = [
+        {
+            "疾病名称": f"{PREFIX}糖尿病",
+            "疾病编码": f"{PREFIX}DM_CODE",
+            "疾病别名": "消渴,DM",
+            "全国患病人数": "1.2亿",
+        },
+    ]
+    imported = admin_client.post("/diseases/import", json={"rows": rows})
+    assert imported.status_code == 200, imported.text
+    result = imported.json()
+    assert result["created"] == 1, result
+    assert result["updated"] == 0
+    assert result["errors"] == []
+
+    updated = admin_client.post("/diseases/import", json={"rows": [{
+        "疾病编码": f"{PREFIX}DM_CODE",
+        "审核状态": "已通过",
+        "备注": "导入更新",
+    }]})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["updated"] == 1
+    assert updated.json()["created"] == 0
+
+    found = admin_client.get("/diseases", params={"q": f"{PREFIX}糖尿病"}).json()
+    assert found["total"] == 1
+    assert found["items"][0]["审核状态"] == "已通过"
+    assert found["items"][0]["全国患病人数"] == "1.2亿人"
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(HEADERS)
+    row = {header: "" for header in HEADERS}
+    row.update({
+        "疾病名称": f"{PREFIX}肺炎",
+        "疾病编码": f"{PREFIX}PN_CODE",
+        "疾病分型": "细菌性、病毒性",
+    })
+    sheet.append([row[header] for header in HEADERS])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    xlsx_response = admin_client.post(
+        "/diseases/import",
+        content=buffer.getvalue(),
+        headers={"Content-Type": XLSX_MEDIA},
+    )
+    assert xlsx_response.status_code == 200, xlsx_response.text
+    assert xlsx_response.json()["created"] == 1
+
+    csv_response = admin_client.get("/diseases/export", params={"format": "csv", "q": PREFIX})
+    assert csv_response.status_code == 200, csv_response.text
+    text = csv_response.content.decode("utf-8-sig")
+    assert "疾病名称" in text
+    assert f"{PREFIX}糖尿病" in text
+
+
+def test_disease_permissions(admin_client):
+    anonymous = TestClient(main.app)
+    assert anonymous.get("/diseases").status_code == 401
+
+    import auth
+    username = "pytest_disease_user"
+    password = "pytest-pass-123"
+    with SessionLocal() as session:
+        user = auth.create_user(session, username, password, "user", must_change_password=False)
+        user_id = user.id
+    try:
+        user_client = TestClient(main.app)
+        login = user_client.post("/auth/login", json={"username": username, "password": password})
+        assert login.status_code == 200, login.text
+        user_client.headers.update({"X-CSRF-Token": login.json()["csrf_token"]})
+        assert user_client.get("/diseases").status_code == 200
+        denied = user_client.post("/diseases", json={"疾病名称": f"{PREFIX}无权限"})
+        assert denied.status_code == 403
+        denied_import = user_client.post("/diseases/import", json={"rows": []})
+        assert denied_import.status_code == 403
+    finally:
+        with SessionLocal() as session:
+            session.query(UserSession).filter(UserSession.user_id == user_id).delete(synchronize_session=False)
+            session.query(User).filter(User.id == user_id).delete(synchronize_session=False)
+            session.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+            session.commit()
+
+
+def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
+    import disease_routes
+
+    name = f"{PREFIX}EGPA"
+    fields = {header: "" for header in HEADERS}
+    fields.update({
+        "疾病名称": name,
+        "疾病别名": "EGTEST别名,嗜酸性肉芽肿性多血管炎",
+        "英文缩写": "EGTST",
+        "疾病编码": f"{name}_code",
+        "疾病简介": "旧简介",
+        "治疗药品名称": "糖皮质激素；美泊利珠单抗",
+        "审核状态": "已通过",
+        "备注": "人工备注不能丢",
+    })
+    snapshot = {
+        "field_sources": {"疾病简介": ["S1"]},
+        "field_variants": {"疾病简介": [{"text": "旧简介", "sources": ["S1"]}]},
+        "epidemiology": [{"患病率": "15.27/百万", "统计口径": "EGPA", "source_ids": ["S1"]}],
+        "code_match": {"name": "EGPA", "matched_field": "疾病名称"},
+        "sources": [{"id": "S1", "title": "测试来源", "url": "https://example.com/egpa", "kind": "web_search"}],
+        "warnings": ["测试提示"],
+        "filled_count": 6,
+        "elapsed_ms": 1234,
+        "generated_at": "2026-12-24 17:00:00",
+        "model": "test-model",
+    }
+    response = admin_client.post("/diseases", json={"fields": fields, "display_snapshot": snapshot})
+    assert response.status_code == 200, response.text
+    created = response.json()
+    assert list(created) == HEADERS
+    disease_id = created["疾病ID"]
+
+    detail = admin_client.get(f"/diseases/{disease_id}").json()
+    assert detail["display_snapshot"]["sources"][0]["url"] == "https://example.com/egpa"
+    assert detail["display_snapshot"]["epidemiology"][0]["source_ids"] == ["S1"]
+    assert detail["display_snapshot"]["fields"]["疾病简介"] == "旧简介"
+
+    for keyword in (name.lower(), "egtest别名", "egtst"):
+        lookup = admin_client.get("/diseases/lookup", params={"name": keyword}).json()
+        assert lookup["matched"] is True, keyword
+        assert lookup["items"][0]["疾病ID"] == disease_id
+    assert admin_client.get("/diseases/lookup", params={"name": "EGT"}).json()["matched"] is False
+
+    legacy = admin_client.post("/diseases", json={**fields, "疾病名称": f"{name}旧记录", "疾病编码": f"{name}_legacy"})
+    assert legacy.status_code == 200, legacy.text
+    legacy_id = legacy.json()["疾病ID"]
+    legacy_detail = admin_client.get(f"/diseases/{legacy_id}").json()
+    assert legacy_detail["display_snapshot"] is None
+    assert legacy_detail["refreshed_at"] == ""
+
+    new_result = {
+        "fields": {"疾病名称": name, "疾病简介": "更新后的简介", "审核状态": "", "备注": "模型的新备注"},
+        "field_sources": {"疾病简介": ["S1"]},
+        "field_variants": {},
+        "epidemiology": [{"患病率": "15.27/百万", "source_ids": ["S1"]}],
+        "code_match": None,
+        "sources": [{"id": "S1", "title": "新来源", "url": "https://example.com/new", "kind": "web_search"}],
+        "warnings": [],
+        "filled_count": 2,
+        "elapsed_ms": 50,
+        "generated_at": "2026-12-24 17:10:00",
+        "model": "test-model",
+    }
+    monkeypatch.setattr(disease_routes, "run_disease_search", lambda *a, **k: new_result)
+    refreshed = admin_client.post(f"/diseases/{disease_id}/refresh")
+    assert refreshed.status_code == 200, refreshed.text
+    updated = refreshed.json()
+    assert updated["疾病简介"] == "更新后的简介"
+    assert updated["审核状态"] == "已通过"
+    assert updated["备注"] == "人工备注不能丢"
+    assert updated["display_snapshot"]["sources"][0]["url"] == "https://example.com/new"
+    assert updated["refreshed_at"]
+    listing = admin_client.get("/diseases", params={"q": name}).json()["items"]
+    listed = next(item for item in listing if item["疾病ID"] == disease_id)
+    assert listed["refreshed_at"] == updated["refreshed_at"]
+
+    exported = admin_client.post("/diseases/export-selected", json={"ids": [disease_id], "format": "xlsx"})
+    assert exported.status_code == 200, exported.text
+    workbook = load_workbook(BytesIO(exported.content))
+    assert workbook.active.max_row == 2
+    assert workbook.active.cell(row=2, column=HEADERS.index("疾病名称") + 1).value == name
+    workbook.close()
+
+    assert admin_client.delete(f"/diseases/{disease_id}").status_code == 200
+    assert admin_client.delete(f"/diseases/{legacy_id}").status_code == 200

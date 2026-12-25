@@ -86,7 +86,6 @@
         <h2>今日概览 <span class="muted" id="todayDate"></span></h2>
         <div class="summary" id="summaryLine">加载中…</div>
         <div class="cards" id="metricCards"></div>
-        <div style="margin-top:14px" id="alerts"></div>
     </div>
 
     <div class="card">
@@ -94,10 +93,11 @@
         <div class="table-wrap">
             <table>
                 <thead><tr>
-                    <th>日期</th><th>使用人数</th><th>查询</th><th>修改</th><th>入库</th>
-                    <th>删除</th><th>报错</th><th>API 调用</th><th>费用</th>
+                    <th>日期</th><th>使用人数</th><th>查询</th><th>药品查询</th><th>疾病查询</th>
+                    <th>修改</th><th>入库</th><th>删除</th><th>报错</th><th>API 调用</th><th>费用</th>
+                    <th>次均药品费用</th><th>次均疾病费用</th>
                 </tr></thead>
-                <tbody id="dailyBody"><tr><td colspan="9">加载中…</td></tr></tbody>
+                <tbody id="dailyBody"><tr><td colspan="13">加载中…</td></tr></tbody>
             </table>
         </div>
     </div>
@@ -207,6 +207,10 @@ function escapeHtml(value) {
 function roleLabel(role) { return role === "admin" ? "管理员" : "普通员工"; }
 function statusLabel(status) { return status === "ok" ? "成功" : "失败"; }
 function money(value) { return "¥" + Number(value || 0).toFixed(2); }
+function averageMoney(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    return "¥" + Number(value).toFixed(4);
+}
 
 async function api(url, options = {}) {
     const opts = { ...options };
@@ -231,18 +235,6 @@ async function loadMe() {
     state.csrf = data.csrf_token || "";
     document.getElementById("who").textContent = `${data.user.username}（管理员）`;
     return true;
-}
-
-function renderAlertBanner(alerts) {
-    const box = document.getElementById("alerts");
-    if (!alerts || !alerts.length) {
-        box.innerHTML = '<div class="alert empty">暂无异常告警</div>';
-        return;
-    }
-    box.innerHTML = alerts.map(a => `
-        <div class="alert ${a.level === "error" ? "error" : "warning"}">
-            <b>${a.level === "error" ? "严重" : "提示"}</b> · ${escapeHtml(a.time)} · ${escapeHtml(a.message)}
-        </div>`).join("");
 }
 
 function renderStats(stats) {
@@ -272,14 +264,14 @@ function renderStats(stats) {
     document.getElementById("metricCards").innerHTML = metrics.map(([label, value, cls]) =>
         `<div class="metric ${cls}"><div class="label">${label}</div><div class="value">${value}</div></div>`
     ).join("");
-    renderAlertBanner(stats.alerts || []);
-
     document.getElementById("dailyBody").innerHTML = (stats.daily || []).map(d => `
         <tr>
             <td>${escapeHtml(d.date)}</td><td>${d.active_users || 0}</td><td>${d.queries || 0}</td>
+            <td>${d.drug_queries || 0}</td><td>${d.disease_queries || 0}</td>
             <td>${d.modifications || 0}</td><td>${d.approvals || 0}</td><td>${d.deletions || 0}</td>
             <td>${d.errors || 0}</td><td>${d.api_calls || 0}</td><td>${money(d.cost_cny)}</td>
-        </tr>`).join("") || '<tr><td colspan="9">暂无数据</td></tr>';
+            <td>${averageMoney(d.avg_drug_cost_cny)}</td><td>${averageMoney(d.avg_disease_cost_cny)}</td>
+        </tr>`).join("") || '<tr><td colspan="13">暂无数据</td></tr>';
 
     document.getElementById("userStatsBody").innerHTML = (stats.per_user || []).map(u => `
         <tr>

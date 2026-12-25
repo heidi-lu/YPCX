@@ -1,0 +1,1121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>疾病信息查询 · 疾病基础库</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="https://unpkg.com/element-plus@2.5.6/dist/index.css" />
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        [v-cloak] { display: none; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            color: #1e293b;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #e0eafc 0%, #cfdef3 100%);
+            background-attachment: fixed;
+            padding: 20px;
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.65) !important;
+            backdrop-filter: blur(16px) saturate(180%);
+            -webkit-backdrop-filter: blur(16px) saturate(180%);
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            box-shadow: 0 8px 32px rgba(31, 38, 135, 0.07);
+            border-radius: 16px;
+        }
+
+        .app-container { max-width: 1800px; margin: 0 auto; }
+
+        .top-nav {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 16px 28px; margin-bottom: 20px;
+            background: rgba(255, 255, 255, 0.65) !important; backdrop-filter: blur(16px);
+            border-radius: 16px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+        }
+        .logo-group { display: flex; align-items: center; gap: 20px; width: 100%; }
+        .logo-area {
+            display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 700;
+            color: #0b2b4a; letter-spacing: 1px; white-space: nowrap;
+        }
+        .logo-icon { font-size: 28px; }
+
+        .nav-links { display: flex; gap: 8px; background: rgba(0, 0, 0, 0.04); padding: 4px; border-radius: 10px; }
+        .nav-btn {
+            padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer;
+            transition: all 0.3s; color: #5a6d7c; border: none; background: transparent;
+            font-family: inherit; white-space: nowrap;
+        }
+        .nav-btn:hover { color: #2563eb; }
+        .nav-btn.active { background: #ffffff; color: #2563eb; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+        .user-area {
+            margin-left: auto; display: flex; align-items: center; gap: 12px;
+            font-size: 13px; flex-wrap: wrap; justify-content: flex-end;
+        }
+        .user-area .user-name { color: #475569; white-space: nowrap; }
+        .user-area .user-link {
+            color: #2563eb; text-decoration: none; background: none; border: none;
+            cursor: pointer; font-size: 13px; padding: 0; font-family: inherit; white-space: nowrap;
+        }
+        .user-area .user-link:hover { text-decoration: underline; }
+        .user-area .logout { color: #b45309; }
+
+        .stats-bar { display: flex; align-items: center; flex-wrap: wrap; row-gap: 10px; padding: 16px 28px; margin-bottom: 20px; border-radius: 16px; }
+        .stat-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+        .stat-divider { width: 1px; height: 18px; background: rgba(0, 0, 0, 0.1); margin: 0 24px; }
+        .stat-label { font-size: 14px; color: #64748b; font-weight: 500; white-space: nowrap; }
+        .stat-value { font-size: 22px; font-weight: 700; white-space: nowrap; }
+        .stat-value.accent { color: #2563eb; }
+        .stat-value.success { color: #10b981; }
+        .stat-unit { font-size: 13px; color: #64748b; font-weight: 500; }
+
+        .card {
+            background: rgba(255, 255, 255, 0.65) !important; backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.8); border-radius: 16px;
+            padding: 24px; margin-bottom: 20px; box-shadow: 0 8px 32px rgba(31, 38, 135, 0.07);
+        }
+
+        .search-heading { margin-bottom: 16px; }
+        .search-heading h2 { font-size: 18px; color: #0b2b4a; margin-bottom: 6px; }
+        .search-heading p { font-size: 13px; color: #64748b; line-height: 1.7; }
+
+        .input-row { display: flex; gap: 12px; margin-bottom: 16px; align-items: stretch; }
+        .input-row .disease-input { flex: 1; }
+        .input-row .el-input__wrapper { border-radius: 10px; background: rgba(255, 255, 255, 0.78); }
+        .input-row .el-button { min-width: 120px; }
+        .primary-gradient {
+            border-radius: 10px !important;
+            background: linear-gradient(135deg, #2563eb, #0ea5e9) !important;
+            border: none !important;
+        }
+        .view-switch {
+            display: inline-flex; gap: 6px; padding: 4px; margin-bottom: 20px;
+            background: rgba(255, 255, 255, 0.5); border: 1px solid rgba(255, 255, 255, 0.8);
+            border-radius: 12px; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+        }
+        .view-tab {
+            border: none; background: transparent; padding: 8px 18px; border-radius: 9px;
+            cursor: pointer; font-size: 14px; font-weight: 600; color: #5a6d7c; font-family: inherit;
+            transition: all 0.25s; white-space: nowrap;
+        }
+        .view-tab:hover { color: #2563eb; }
+        .view-tab.active { background: #ffffff; color: #2563eb; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+
+        .result-actions {
+            display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+            margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(148, 163, 184, 0.22);
+        }
+        .result-actions .spacer { flex: 1; min-width: 8px; }
+        .saved-tag {
+            display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+            background: rgba(220, 252, 231, 0.8); color: #15803d; border-radius: 999px;
+            font-size: 13px; font-weight: 600;
+        }
+        .action-note { font-size: 12px; color: #94a3b8; }
+
+        .library-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+        .library-toolbar .spacer { flex: 1; min-width: 12px; }
+        .table-wrap { background: rgba(255, 255, 255, 0.72); border-radius: 12px; overflow: hidden; }
+        .table-hint { font-size: 13px; color: #64748b; margin: 0 2px 10px; line-height: 1.7; }
+        .footer { text-align: right; color: #64748b; font-size: 13px; padding: 8px 4px 0; }
+        .el-table { --el-table-bg-color: #ffffff; --el-table-tr-bg-color: #ffffff; }
+
+        .quick-examples { margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #64748b; }
+        .quick-examples button {
+            border: 1px solid rgba(37, 99, 235, 0.18); background: rgba(239, 246, 255, 0.7); color: #2563eb;
+            border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 12px; font-family: inherit;
+        }
+        .quick-examples button:hover { background: #e0f2fe; }
+
+        .progress-panel {
+            margin-top: 16px; padding: 16px; background: rgba(240, 249, 255, 0.6);
+            border: 1px solid rgba(186, 230, 253, 0.5); border-radius: 12px;
+        }
+        .progress-header { display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 13px; font-weight: 600; color: #2563eb; }
+        .progress-step {
+            display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px;
+            font-size: 13px; color: #94a3b8; margin-bottom: 6px; background: rgba(255, 255, 255, 0.45);
+        }
+        .progress-step.active { color: #1d4ed8; background: rgba(255, 255, 255, 0.88); font-weight: 600; }
+        .step-dot {
+            width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+            background: #e2e8f0; color: #64748b; font-size: 12px; font-weight: 700; flex-shrink: 0;
+        }
+        .progress-step.active .step-dot { background: #bfdbfe; color: #1d4ed8; }
+        .progress-step.done .step-dot { background: #10b981; color: #ffffff; }
+        .progress-note { font-size: 12px; color: #94a3b8; margin-top: 8px; line-height: 1.6; }
+
+        .error-card { border-left: 4px solid #ef4444; color: #991b1b; padding: 16px 20px; font-size: 14px; line-height: 1.7; }
+
+        .result-kicker { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: #2563eb; margin-bottom: 6px; }
+        .result-title-row { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+        .result-title-row h1 { font-size: 28px; color: #0b2b4a; margin-bottom: 10px; line-height: 1.35; }
+        .result-tags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+        .result-meta { font-size: 12px; color: #64748b; text-align: right; line-height: 1.8; white-space: nowrap; }
+        .result-summary {
+            font-size: 15px; line-height: 1.9; color: #334155; background: rgba(255, 255, 255, 0.55);
+            border: 1px solid rgba(255, 255, 255, 0.9); border-radius: 12px; padding: 16px 18px; white-space: pre-wrap;
+        }
+        .summary-cites { margin-top: 10px; }
+
+        .card-title { font-size: 17px; font-weight: 700; color: #0b2b4a; margin-bottom: 6px; }
+        .card-subtitle { font-size: 13px; color: #64748b; line-height: 1.7; }
+
+        .field-section { margin-top: 20px; }
+        .field-section-title {
+            font-size: 14px; font-weight: 700; color: #1d4ed8; padding-left: 10px;
+            border-left: 3px solid #60a5fa; margin-bottom: 10px;
+        }
+        .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+        .field-item {
+            background: rgba(255, 255, 255, 0.55); border: 1px solid rgba(226, 232, 240, 0.7);
+            border-radius: 10px; padding: 10px 14px; display: flex; gap: 14px; align-items: flex-start; min-width: 0;
+        }
+        .field-item.wide { grid-column: 1 / -1; }
+        .field-label { width: 178px; flex-shrink: 0; font-size: 13px; color: #64748b; font-weight: 600; line-height: 1.7; word-break: break-word; }
+        .field-value { flex: 1; min-width: 0; font-size: 14px; color: #1e293b; line-height: 1.75; white-space: pre-wrap; word-break: break-word; }
+        .field-cites { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; vertical-align: middle; white-space: nowrap; }
+        .cite-label { font-size: 11px; color: #94a3b8; }
+        .cite-chip {
+            font-size: 11px; color: #1d4ed8; text-decoration: none; background: #dbeafe;
+            border-radius: 999px; padding: 1px 7px; font-weight: 600;
+        }
+        .cite-chip:hover { background: #bfdbfe; }
+        .cite-chip.code-chip { background: #ede9fe; color: #6d28d9; }
+        .variant-line { margin-bottom: 4px; }
+        .variant-line:last-child { margin-bottom: 0; }
+        .variant-links { display: inline-flex; gap: 6px; margin-left: 8px; white-space: nowrap; }
+        .variant-source-link { font-size: 12px; color: #2563eb; text-decoration: none; background: rgba(219, 234, 254, 0.75); border-radius: 999px; padding: 1px 8px; font-weight: 600; }
+        .variant-source-link:hover { background: #bfdbfe; }
+        .code-note { display: inline-block; margin-left: 8px; font-size: 12px; color: #6d28d9; line-height: 1.6; }
+        .code-note.miss { color: #94a3b8; }
+        .stats-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid rgba(226, 232, 240, 0.8); background: rgba(255, 255, 255, 0.72); }
+        .stats-table { width: 100%; min-width: 1250px; border-collapse: collapse; font-size: 13px; }
+        .stats-table th { padding: 10px 8px; background: rgba(239, 246, 255, 0.9); color: #1d4ed8; font-weight: 700; text-align: left; vertical-align: bottom; line-height: 1.5; border-bottom: 1px solid rgba(191, 219, 254, 0.9); white-space: normal; }
+        .stats-table td { padding: 10px 8px; vertical-align: top; color: #1e293b; line-height: 1.65; border-bottom: 1px solid rgba(226, 232, 240, 0.8); white-space: normal; word-break: break-word; }
+        .stats-table tbody tr:last-child td { border-bottom: none; }
+        .stats-table tbody tr:nth-child(even) { background: rgba(248, 250, 252, 0.65); }
+        .stat-cites { display: inline-flex; gap: 4px; margin-left: 4px; vertical-align: middle; white-space: nowrap; }
+        .url-link { color: #2563eb; text-decoration: none; word-break: break-all; }
+        .url-link:hover { text-decoration: underline; }
+
+        .warn-title { font-weight: 700; color: #b45309; margin-bottom: 8px; }
+        .warn-item { font-size: 13px; color: #92400e; line-height: 1.7; word-break: break-word; }
+
+        .source-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+        .source-item {
+            display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px;
+            background: rgba(255, 255, 255, 0.55); border: 1px solid rgba(226, 232, 240, 0.7);
+            scroll-margin-top: 16px;
+        }
+        .source-item.unused { opacity: 0.72; }
+        .source-id {
+            width: 36px; height: 28px; border-radius: 8px; background: #dbeafe; color: #1d4ed8;
+            font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+        }
+        .source-body { min-width: 0; flex: 1; }
+        .source-title { font-size: 14px; color: #1d4ed8; text-decoration: none; font-weight: 600; line-height: 1.6; word-break: break-word; }
+        .source-title:hover { text-decoration: underline; }
+        .source-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: #64748b; margin-top: 4px; }
+        .kind-tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
+        .kind-tag.user_link { background: #dcfce7; color: #15803d; }
+        .kind-tag.configured { background: #ede9fe; color: #6d28d9; }
+        .kind-tag.drug_pdf { background: #dcfce7; color: #15803d; }
+        .kind-tag.encyclopedia { background: #fef3c7; color: #b45309; }
+        .kind-tag.web_search { background: #e0f2fe; color: #0369a1; }
+        .source-url { font-size: 12px; color: #94a3b8; margin-top: 4px; word-break: break-all; line-height: 1.5; }
+        .disclaimer { margin-top: 16px; padding-top: 12px; border-top: 1px dashed rgba(148, 163, 184, 0.4); font-size: 12px; color: #94a3b8; line-height: 1.7; }
+
+        .empty-card { text-align: center; padding: 56px 20px; color: #64748b; }
+        .empty-icon { font-size: 44px; margin-bottom: 12px; }
+        .empty-card h3 { font-size: 18px; color: #334155; margin-bottom: 8px; }
+        .empty-card p { font-size: 13px; line-height: 1.8; }
+        .detail-text { white-space: pre-wrap; line-height: 1.6; }
+        .detail-backbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 16px 22px; }
+        .detail-backbar .hint { color: #64748b; font-size: 13px; }
+        .update-note { color: #b45309; font-size: 11px; line-height: 1.45; margin-top: 2px; }
+
+        @media (max-width: 1000px) {
+            .field-grid { grid-template-columns: 1fr; }
+            .field-item { flex-direction: column; gap: 2px; }
+            .field-label { width: auto; }
+            .stat-divider { margin: 0 12px; }
+            .result-meta { text-align: left; white-space: normal; }
+            .top-nav { padding: 14px 16px; }
+            .logo-group { flex-wrap: wrap; gap: 10px 14px; }
+            .user-area { justify-content: flex-start; }
+            .card { padding: 18px; }
+        }
+    </style>
+</head>
+<body>
+<div id="app" class="app-container" v-cloak>
+    <header class="top-nav">
+        <div class="logo-group">
+            <div class="logo-area">
+                <span class="logo-icon">🏥</span>
+                <span>疾病信息查询</span>
+            </div>
+            <div class="nav-links">
+                <button class="nav-btn" onclick="window.location.href='/'">药品基础库</button>
+                <button class="nav-btn" onclick="window.location.href='market.html'">市场信息</button>
+                <button class="nav-btn active">疾病信息</button>
+            </div>
+            <div class="user-area" v-if="currentUser">
+                <span class="user-name">{{ currentUser.username }}（{{ isAdmin ? '管理员' : '普通员工' }}）</span>
+                <a class="user-link" v-if="isAdmin" href="/admin.html">管理后台</a>
+                <a class="user-link" href="/change-password.html">修改密码</a>
+                <button class="user-link logout" @click="logout">退出</button>
+            </div>
+        </div>
+    </header>
+
+    <div class="view-switch">
+        <button type="button" class="view-tab" :class="{ active: view === 'search' }" @click="switchSearch">🔎 疾病检索</button>
+        <button type="button" class="view-tab" :class="{ active: view === 'library' }" @click="openLibrary">📚 疾病库管理<span v-if="total">（{{ total }}）</span></button>
+    </div>
+
+    <template v-if="view === 'search'">
+    <div class="card detail-backbar" v-if="detailMode">
+        <el-button @click="backToLibrary">← 返回疾病库</el-button>
+        <span class="hint">正在查看疾病库资料{{ result && result.fields['疾病ID'] ? '（' + result.fields['疾病ID'] + '）' : '' }}</span>
+        <span v-if="result && result.refreshed_at" class="saved-tag">{{ updateLabel(result.refreshed_at) }}</span>
+    </div>
+    <div class="stats-bar glass-card">
+        <div class="stat-item">
+            <span class="stat-label">查询疾病</span>
+            <span class="stat-value accent">{{ result ? result.disease_name : '—' }}</span>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+            <span class="stat-label">已填字段</span>
+            <span class="stat-value success">{{ result ? result.filled_count : 0 }}<span class="stat-unit"> / {{ headers.length }}</span></span>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+            <span class="stat-label">参考来源</span>
+            <span class="stat-value">{{ result ? result.sources.length : 0 }}</span>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+            <span class="stat-label">{{ detailMode ? '最近更新' : '检索完成' }}</span>
+            <span class="stat-value">{{ detailMode ? (result && result.refreshed_at ? result.refreshed_at.slice(0, 10) : '—') : (result && result.generated_at ? result.generated_at.slice(11) : '—') }}</span>
+        </div>
+    </div>
+
+    <div class="card" v-if="!detailMode">
+        <div class="search-heading">
+            <h2>疾病信息检索</h2>
+            <p>输入疾病名称，系统优先参考项目内置的官方指南/论文，并结合网上公开资料，按现有 48 个字段整理返回；疾病编码按内置的医保疾病编码字典匹配。检索结果可保存到疾病库或导出。</p>
+        </div>
+        <div class="input-row">
+            <el-input v-model="diseaseName" class="disease-input" size="large" clearable
+                      placeholder="输入疾病名称，例如：哮喘" :disabled="loading"
+                      @keyup.enter="searchDisease"></el-input>
+            <el-button type="primary" size="large" class="primary-gradient" :loading="loading"
+                       :disabled="!diseaseName.trim()" @click="searchDisease">
+                {{ loading ? '查询中…' : '搜索' }}
+            </el-button>
+        </div>
+        <div class="quick-examples">
+            <span>试试：</span>
+            <button v-for="item in examples" :key="item" type="button" @click="useExample(item)">{{ item }}</button>
+        </div>
+        <div class="progress-panel" v-if="loading">
+            <div class="progress-header"><span>正在检索并整理资料…</span><span>{{ elapsed }}s</span></div>
+            <div v-for="(step, idx) in searchSteps" :key="step" class="progress-step"
+                 :class="{ active: idx <= progressIndex, done: idx < progressIndex }">
+                <span class="step-dot">{{ idx < progressIndex ? '✓' : idx + 1 }}</span>
+                <span>{{ step }}</span>
+            </div>
+            <div class="progress-note">一般几秒到几十秒完成；首次检索内置指南时需要读取 PDF，可能稍慢，请勿关闭页面。</div>
+        </div>
+    </div>
+
+    <div class="card error-card" v-if="errorMessage">
+        <div>⚠️ {{ errorMessage }}</div>
+    </div>
+
+    <template v-if="result">
+        <div class="card result-hero">
+            <div class="result-title-row">
+                <div>
+                    <div class="result-kicker">{{ detailMode ? '疾病库资料' : '检索结果' }}</div>
+                    <h1>{{ result.disease_name }}</h1>
+                    <div class="result-tags">
+                        <el-tag v-if="detailMode && result.refreshed_at" size="small" type="warning" effect="plain">{{ updateLabel(result.refreshed_at) }}</el-tag>
+                        <el-tag v-if="result.fields['英文缩写']" size="small" effect="plain">英文缩写：{{ result.fields['英文缩写'] }}</el-tag>
+                        <el-tag v-if="result.fields['疾病大类']" size="small" type="success" effect="plain">{{ result.fields['疾病大类'] }}</el-tag>
+                    </div>
+                </div>
+                <div class="result-meta">
+                    <div v-if="result.generated_at">{{ detailMode ? '资料生成时间' : '生成时间' }}：{{ result.generated_at }}</div>
+                    <div v-if="!detailMode">用时：{{ ((result.elapsed_ms || 0) / 1000).toFixed(1) }} 秒</div>
+                    <div v-else-if="result.fields['更新时间']">更新时间：{{ result.fields['更新时间'] }}</div>
+                </div>
+            </div>
+            <div class="result-summary">{{ result.fields['疾病简介'] || '资料中没有找到疾病简介。' }}</div>
+            <div class="field-cites summary-cites" v-if="citationsFor('疾病简介').length">
+                <span class="cite-label">疾病简介来源</span>
+                <a v-for="sid in citationsFor('疾病简介')" :key="sid" :href="'#source-' + sid" class="cite-chip">{{ sid }}</a>
+            </div>
+            <div class="result-actions">
+                <el-button v-if="isAdmin && !detailMode" type="success" :loading="saving" :disabled="!!savedId" @click="saveResult">
+                    {{ savedId ? '已保存到疾病库' : '保存到疾病库' }}
+                </el-button>
+                <span v-if="savedId && !detailMode" class="saved-tag">✓ 已入库 {{ savedId }}</span>
+                <span v-if="detailMode" class="saved-tag">✓ 在库资料 {{ savedId }}</span>
+                <span v-if="!isAdmin && !detailMode" class="action-note">普通用户可查看和导出；保存到疾病库需要管理员</span>
+                <div class="spacer"></div>
+                <el-button :loading="exporting === 'xlsx'" :disabled="!!exporting" @click="exportCurrent('xlsx')">导出当前结果 Excel</el-button>
+                <el-button :loading="exporting === 'csv'" :disabled="!!exporting" @click="exportCurrent('csv')">导出当前结果 CSV</el-button>
+            </div>
+        </div>
+
+        <div class="card" v-if="result.warnings && result.warnings.length">
+            <div class="warn-title">⚠️ 提示</div>
+            <div v-for="(warning, index) in result.warnings" :key="index" class="warn-item">{{ warning }}</div>
+        </div>
+
+        <div class="card">
+            <div class="card-title">疾病信息字段</div>
+            <div class="card-subtitle">共 {{ headers.length }} 个字段，来自 {{ result.sources.length }} 份参考资料；资料中没有依据的字段留空显示为“—”。</div>
+            <div v-for="section in sections" :key="section.title" class="field-section">
+                <div class="field-section-title">{{ section.title }}</div>
+                <template v-if="section.type === 'stats'">
+                    <div class="card-subtitle" style="margin-bottom: 10px;">每行对应一个统计年份/口径；单位写在数值后面（如 11.76万人、1.5万台），资料没有的显示“—”。</div>
+                    <div class="stats-table-wrap" v-if="statsRows.length">
+                        <table class="stats-table">
+                            <thead>
+                                <tr><th v-for="header in statHeaders" :key="header">{{ header }}</th></tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(row, rowIndex) in statsRows" :key="rowIndex">
+                                    <td v-for="header in statHeaders" :key="header">
+                                        <template v-if="row[header]">{{ row[header] }}</template>
+                                        <span v-else class="muted">—</span>
+                                        <span class="stat-cites" v-if="header === '统计口径' && row.source_ids && row.source_ids.length">
+                                            <a v-for="sid in row.source_ids" :key="sid" :href="'#source-' + sid" class="cite-chip">{{ sid }}</a>
+                                        </span>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="muted" v-else>资料中没有找到流行病学与统计数据。</div>
+                </template>
+                <div v-else class="field-grid">
+                    <div v-for="header in section.headers" :key="header" class="field-item" :class="{ wide: isWide(header) }">
+                        <div class="field-label">{{ header }}</div>
+                        <div class="field-value">
+                            <template v-if="hasVariants(header)">
+                                <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line">
+                                    <span>{{ variant.text }}</span>
+                                    <span class="variant-links" v-if="variant.sources && variant.sources.length">
+                                        <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
+                                           :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
+                                           class="variant-source-link">来源 {{ sid }} ↗</a>
+                                    </span>
+                                </div>
+                            </template>
+                            <template v-else>
+                                {{ valueText(header) }}
+                                <span v-if="header === '疾病编码' && result.code_match" class="code-note"
+                                      :title="codeMatchTip()">
+                                    · {{ result.code_match.name }} · 医保编码库
+                                </span>
+                                <span v-else-if="header === '疾病编码' && !result.code_match && !detailMode" class="code-note miss">· 未匹配到医保编码</span>
+                                <span class="field-cites" v-if="citationsFor(header).length">
+                                    <span class="cite-label">来源</span>
+                                    <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
+                                </span>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card" v-if="result.sources && result.sources.length">
+            <div class="card-title">参考来源</div>
+            <div class="source-list">
+                <div v-for="source in result.sources" :key="source.id" :id="'source-' + source.id"
+                     class="source-item" :class="{ unused: !source.used }">
+                    <div class="source-id">{{ source.id }}</div>
+                    <div class="source-body">
+                        <a :href="source.url" target="_blank" rel="noopener noreferrer" class="source-title">{{ source.title || source.url }}</a>
+                        <div class="source-meta">
+                            <span class="kind-tag" :class="source.kind">{{ kindLabel(source.kind) }}</span>
+                            <span v-if="source.site_name">{{ source.site_name }}</span>
+                            <span v-if="source.date">{{ source.date }}</span>
+                            <span>读取 {{ source.chars }} 字</span>
+                            <span v-if="!source.used">未在字段中引用</span>
+                        </div>
+                        <div class="source-url">{{ source.url }}</div>
+                    </div>
+                </div>
+            </div>
+            <div class="disclaimer">以上内容由模型根据公开资料整理，仅供医药情报参考，不构成诊疗建议；请以原始指南和官方文件为准。</div>
+        </div>
+    </template>
+
+    <div class="card empty-card" v-else-if="!loading && !errorMessage">
+        <div class="empty-icon">🩺</div>
+        <h3>输入疾病名称，开始检索</h3>
+        <p>系统会优先使用项目内置的官方指南/论文，并结合网上公开资料整理；搜索后可在结果处保存到疾病库或导出。</p>
+    </div>
+    </template>
+
+    <template v-else>
+        <div class="card">
+            <div class="library-toolbar">
+                <el-input v-model="filters.q" placeholder="搜索疾病名称 / 别名 / 缩写 / 编码 / 大类 / 治疗药品"
+                          clearable style="width: 360px" @keyup.enter="loadList" @clear="loadList"></el-input>
+                <el-select v-model="filters.review_status" placeholder="审核状态" clearable style="width: 130px" @change="loadList">
+                    <el-option label="待审核" value="待审核"></el-option>
+                    <el-option label="已通过" value="已通过"></el-option>
+                    <el-option label="已驳回" value="已驳回"></el-option>
+                </el-select>
+                <el-button type="primary" @click="loadList">查询</el-button>
+                <div class="spacer"></div>
+                <el-button @click="downloadTemplate">下载模板</el-button>
+                <el-button :loading="exportingSaved === 'xlsx'" :disabled="!!exportingSaved" @click="exportSaved('xlsx')">{{ selectedRows.length ? `导出选中 Excel（${selectedRows.length}）` : '导出 Excel' }}</el-button>
+                <el-button :loading="exportingSaved === 'csv'" :disabled="!!exportingSaved" @click="exportSaved('csv')">{{ selectedRows.length ? `导出选中 CSV（${selectedRows.length}）` : '导出 CSV' }}</el-button>
+                <el-button v-if="isAdmin" @click="chooseImport">导入</el-button>
+                <input ref="fileInput" type="file" accept=".xlsx,.csv" style="display:none" @change="importFile">
+            </div>
+            <div class="table-hint">共 {{ total }} 条疾病，共 {{ headers.length }} 个字段；勾选后导出按钮只下载勾选行，未勾选则导出当前筛选的全部结果；表格可左右滑动，点击“查看”看完整内容。</div>
+            <div class="table-wrap">
+                <el-table :data="rows" v-loading="listLoading" border stripe height="calc(100vh - 340px)" @selection-change="handleSelectionChange">
+                    <el-table-column type="selection" width="46" fixed="left"></el-table-column>
+                    <el-table-column v-for="header in headers" :key="header" :prop="header" :label="header"
+                                     :width="columnWidth(header)"
+                                     :fixed="['疾病ID', '疾病名称'].includes(header) ? 'left' : false"
+                                     :show-overflow-tooltip="header !== '审核状态'">
+                        <template #default="{ row }">
+                            <el-tag v-if="header === '审核状态'" :type="statusType(row[header])">{{ row[header] }}</el-tag>
+                            <template v-else-if="header === '疾病名称'">
+                                <div>{{ row[header] }}</div>
+                                <div v-if="row.refreshed_at" class="update-note">{{ updateLabel(row.refreshed_at) }}</div>
+                            </template>
+                            <span v-else>{{ row[header] }}</span>
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="操作" width="190" fixed="right">
+                        <template #default="{ row }">
+                            <el-button link type="primary" @click="openDetail(row)">查看</el-button>
+                            <el-button v-if="isAdmin" link type="primary" :loading="updatingId === row['疾病ID']" :disabled="!!updatingId && updatingId !== row['疾病ID']" @click="updateRow(row)">更新</el-button>
+                            <el-button v-if="isAdmin" link type="danger" :disabled="!!updatingId" @click="removeRow(row)">删除</el-button>
+                        </template>
+                    </el-table-column>
+                </el-table>
+            </div>
+            <div class="footer">共 {{ total }} 条</div>
+        </div>
+    </template>
+</div>
+
+<script src="https://unpkg.com/vue@3.3.13/dist/vue.global.js"></script>
+<script src="https://unpkg.com/element-plus@2.5.6/dist/index.full.js"></script>
+<script src="https://unpkg.com/element-plus@2.5.6/dist/locale/zh-cn.js"></script>
+<script>
+    const { createApp, ref, reactive, computed, onMounted, onBeforeUnmount } = Vue;
+    const { ElMessage, ElMessageBox } = ElementPlus;
+
+    const HEADERS = [
+        "疾病ID", "疾病编码", "疾病名称", "疾病别名", "英文缩写",
+        "疾病大类", "疾病简介",
+        "药品申报信息中提及疾病信息1", "药品申报信息中提及疾病信息2", "药品申报信息中提及疾病信息3",
+        "疾病分期", "疾病分型", "分型占比", "疾病症状", "主要接诊科室", "常见合并症",
+        "疾病确诊方式", "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源",
+        "优先就诊医院类型", "是否存在特定机构开展",
+        "特定机构说明/备注", "高发人群/年龄", "高发地区/省份", "高发季节", "主要治疗方式",
+        "治疗方案", "治疗药品名称", "治疗手术名称", "治疗周期", "就诊频率", "预防/随访",
+        "患病率", "年发病率", "全国发病人数", "全国患病人数", "全国手术量", "全国住院人数",
+        "全国就诊率", "诊断率", "预估全国年就诊患者量", "患者量", "统计年份", "统计口径",
+        "审核状态", "更新时间", "备注"
+    ];
+
+    const STAT_HEADERS = [
+        "患病率", "年发病率", "全国发病人数", "全国患病人数", "全国手术量", "全国住院人数",
+        "全国就诊率", "诊断率", "预估全国年就诊患者量", "患者量", "统计年份", "统计口径"
+    ];
+
+    const SECTIONS = [
+        {
+            title: "基本信息",
+            headers: ["疾病ID", "疾病编码", "疾病名称", "疾病别名", "英文缩写", "疾病大类", "疾病简介"]
+        },
+        {
+            title: "药品申报信息",
+            headers: ["药品申报信息中提及疾病信息1", "药品申报信息中提及疾病信息2", "药品申报信息中提及疾病信息3"]
+        },
+        {
+            title: "分型与诊断",
+            headers: ["疾病分期", "疾病分型", "分型占比", "疾病症状", "主要接诊科室", "常见合并症", "疾病确诊方式", "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源"]
+        },
+        {
+            title: "就诊与人群特征",
+            headers: ["优先就诊医院类型", "是否存在特定机构开展", "特定机构说明/备注", "高发人群/年龄", "高发地区/省份", "高发季节"]
+        },
+        {
+            title: "治疗与随访",
+            headers: ["主要治疗方式", "治疗方案", "治疗药品名称", "治疗手术名称", "治疗周期", "就诊频率", "预防/随访"]
+        },
+        {
+            title: "流行病学与统计",
+            type: "stats",
+            headers: []
+        },
+        {
+            title: "备注与审核",
+            headers: ["审核状态", "更新时间", "备注"]
+        }
+    ];
+
+    const WIDE_FIELDS = [
+        "疾病简介", "药品申报信息中提及疾病信息1", "药品申报信息中提及疾病信息2", "药品申报信息中提及疾病信息3",
+        "疾病分期", "疾病分型", "分型占比", "疾病症状", "常见合并症", "疾病确诊方式",
+        "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源", "优先就诊医院类型",
+        "特定机构说明/备注", "主要治疗方式",
+        "治疗方案", "治疗药品名称", "治疗手术名称", "预防/随访", "备注"
+    ];
+
+    const COLUMN_WIDTHS = {
+        "疾病ID": 86, "疾病编码": 130, "疾病名称": 170, "疾病别名": 180,
+        "英文缩写": 120, "疾病大类": 150, "疾病简介": 240, "疾病分期": 180, "疾病分型": 180, "分型占比": 200,
+        "药品申报信息中提及疾病信息1": 320, "药品申报信息中提及疾病信息2": 320, "药品申报信息中提及疾病信息3": 320,
+        "疾病症状": 200, "主要接诊科室": 150, "常见合并症": 200, "疾病确诊方式": 200, "确诊所需设备/检查": 240,
+        "患者分层就诊原因": 220, "患者分层就诊原因来源": 220, "优先就诊医院类型": 220,
+        "是否存在特定机构开展": 150,
+        "特定机构说明/备注": 220, "高发人群/年龄": 180, "高发地区/省份": 180, "高发季节": 150,
+        "主要治疗方式": 220, "治疗方案": 320, "治疗药品名称": 220, "治疗手术名称": 220,
+        "治疗周期": 160, "就诊频率": 140,
+        "预防/随访": 200, "患病率": 140, "年发病率": 140, "统计年份": 120, "统计口径": 170,
+        "全国发病人数": 130, "全国患病人数": 130, "全国手术量": 120, "全国住院人数": 130,
+        "全国就诊率": 120, "诊断率": 110, "预估全国年就诊患者量": 170, "患者量": 150,
+        "审核状态": 100, "更新时间": 160, "备注": 200,
+    };
+    const columnWidth = (header) => COLUMN_WIDTHS[header] || 160;
+
+    let csrfToken = "";
+    const rawFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+        const options = { ...init };
+        const method = String(options.method || "GET").toUpperCase();
+        if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+            options.headers = new Headers(options.headers || {});
+            if (csrfToken) options.headers.set("X-CSRF-Token", csrfToken);
+        }
+        options.credentials = "same-origin";
+        const response = await rawFetch(input, options);
+        if (response.status === 401) {
+            window.location.href = "/login";
+            throw new Error("登录已失效，请重新登录");
+        }
+        return response;
+    };
+
+    async function apiJson(url, options = {}) {
+        const response = await fetch(url, options);
+        let data = null;
+        try {
+            data = await response.json();
+        } catch (error) {
+            data = null;
+        }
+        if (!response.ok) {
+            const detail = data && (data.detail || data.error);
+            let message = `请求失败（${response.status}）`;
+            if (typeof detail === "string" && detail.trim()) message = detail;
+            else if (detail) message = JSON.stringify(detail);
+            throw new Error(message);
+        }
+        return data;
+    }
+
+    createApp({
+        setup() {
+            const currentUser = ref(null);
+            const isAdmin = ref(false);
+            const view = ref("search");
+            const diseaseName = ref("");
+            const loading = ref(false);
+            const errorMessage = ref("");
+            const result = ref(null);
+            const savedId = ref("");
+            const saving = ref(false);
+            const exporting = ref("");
+            const exportingSaved = ref("");
+            const elapsed = ref(0);
+            const progressIndex = ref(0);
+            const examples = ["哮喘", "高血压", "2型糖尿病"];
+            const searchSteps = ["读取内置指南/论文与网上资料", "模型整理疾病字段", "校验来源引用"];
+            const rows = ref([]);
+            const total = ref(0);
+            const listLoading = ref(false);
+            const filters = reactive({ q: "", review_status: "" });
+            const detailMode = ref(false);
+            const updatingId = ref("");
+            const selectedRows = ref([]);
+            const fileInput = ref(null);
+            let elapsedTimer = null;
+
+            const stopTimer = () => {
+                if (elapsedTimer) {
+                    clearInterval(elapsedTimer);
+                    elapsedTimer = null;
+                }
+            };
+            const startProgress = () => {
+                stopTimer();
+                elapsed.value = 0;
+                progressIndex.value = 0;
+                elapsedTimer = setInterval(() => {
+                    elapsed.value += 1;
+                    progressIndex.value = elapsed.value < 1 ? 0 : elapsed.value < 3 ? 1 : 2;
+                }, 1000);
+            };
+
+            const initAuth = async () => {
+                const response = await rawFetch("/auth/me", { credentials: "same-origin" });
+                const data = await response.json();
+                if (!data.authenticated) {
+                    window.location.href = "/login";
+                    return false;
+                }
+                csrfToken = data.csrf_token || "";
+                currentUser.value = data.user;
+                isAdmin.value = !!data.user && data.user.role === "admin";
+                if (data.user && data.user.must_change_password) {
+                    window.location.href = "/change-password";
+                    return false;
+                }
+                return true;
+            };
+
+            const useExample = (item) => {
+                if (loading.value) return;
+                diseaseName.value = item;
+            };
+
+            const searchDisease = async () => {
+                const name = diseaseName.value.trim();
+                if (!name) {
+                    ElMessage.warning("请输入疾病名称");
+                    return;
+                }
+                if (loading.value) return;
+                loading.value = true;
+                errorMessage.value = "";
+                try {
+                    // 先在库精确查：命中直接打开已保存资料，不再在线检索；要刷新走疾病库“更新”。
+                    const lookup = await apiJson(`/diseases/lookup?name=${encodeURIComponent(name)}`);
+                    if (lookup.matched && lookup.items && lookup.items.length) {
+                        await openDetail(lookup.items[0]);
+                        if (lookup.items.length > 1) {
+                            ElMessage.info(`疾病库匹配到 ${lookup.items.length} 条，已打开最近更新的一条；其余可在疾病库查看`);
+                        } else {
+                            ElMessage.success("疾病库已有该疾病，已直接打开在库资料");
+                        }
+                        return;
+                    }
+                    result.value = null;
+                    savedId.value = "";
+                    detailMode.value = false;
+                    startProgress();
+                    const data = await apiJson("/diseases/search", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ disease_name: name })
+                    });
+                    result.value = data;
+                    ElMessage.success(`检索完成：已整理 ${data.filled_count} / ${HEADERS.length} 个字段`);
+                    setTimeout(() => {
+                        const target = document.querySelector(".result-hero");
+                        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }, 100);
+                } catch (error) {
+                    errorMessage.value = error.message || "检索失败，请稍后重试";
+                    ElMessage.error(errorMessage.value);
+                } finally {
+                    loading.value = false;
+                    stopTimer();
+                }
+            };
+
+            const valueText = (header) => {
+                if (!result.value) return "—";
+                const value = result.value.fields ? result.value.fields[header] : "";
+                if (value === null || value === undefined || String(value).trim() === "") return "—";
+                return value;
+            };
+            const citationsFor = (header) => {
+                if (!result.value || !result.value.field_sources) return [];
+                return result.value.field_sources[header] || [];
+            };
+            const hasVariants = (header) => {
+                const variants = result.value && result.value.field_variants
+                    ? result.value.field_variants[header] : null;
+                return Array.isArray(variants) && variants.length > 1;
+            };
+            const variantsFor = (header) => {
+                const variants = result.value && result.value.field_variants
+                    ? result.value.field_variants[header] : null;
+                return Array.isArray(variants) ? variants : [];
+            };
+            const sourceHref = (sid) => {
+                const sources = result.value && result.value.sources ? result.value.sources : [];
+                const source = sources.find(item => item.id === sid);
+                return source && source.url ? source.url : '#source-' + sid;
+            };
+            const sourceTitle = (sid) => {
+                const sources = result.value && result.value.sources ? result.value.sources : [];
+                const source = sources.find(item => item.id === sid);
+                return source ? `${sid} ${source.title || source.url}` : sid;
+            };
+            const isWide = (header) => WIDE_FIELDS.includes(header);
+            const statsRows = computed(() => {
+                if (!result.value) return [];
+                if (Array.isArray(result.value.epidemiology) && result.value.epidemiology.length) {
+                    return result.value.epidemiology;
+                }
+                const row = {};
+                let hasValue = false;
+                for (const header of STAT_HEADERS) {
+                    row[header] = (result.value.fields && result.value.fields[header]) || "";
+                    if (row[header]) hasValue = true;
+                }
+                if (!hasValue) return [];
+                const ids = [];
+                for (const header of STAT_HEADERS) {
+                    for (const sid of citationsFor(header)) {
+                        if (!ids.includes(sid)) ids.push(sid);
+                    }
+                }
+                row.source_ids = ids;
+                return [row];
+            });
+            const codeMatchTip = () => {
+                if (!result.value || !result.value.code_match) return "";
+                const match = result.value.code_match;
+                return `匹配依据：${match.matched_field}「${match.matched_term}」→ ${match.matched_variant}；标准名称：${match.name}；来源：${match.source}`;
+            };
+            const kindLabel = (kind) => ({
+                "configured": "内置官方资料",
+                "drug_pdf": "药品申报PDF",
+                "encyclopedia": "百科补充",
+                "user_link": "链接资料",
+                "web_search": "网上检索"
+            }[kind] || "参考资料");
+
+            const triggerDownload = (blob, filename) => {
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(link.href);
+            };
+            const readErrorDetail = async (response, fallback) => {
+                try {
+                    const data = await response.json();
+                    const detail = data && (data.detail || data.error);
+                    if (typeof detail === "string" && detail.trim()) return detail;
+                    if (detail) return JSON.stringify(detail);
+                } catch (error) {
+                    // 响应不是 JSON，用默认提示
+                }
+                return fallback;
+            };
+            const downloadFromGet = async (url, filename) => {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(await readErrorDetail(response, `下载失败（${response.status}）`));
+                triggerDownload(await response.blob(), filename);
+            };
+
+            const saveResult = async () => {
+                if (!result.value || saving.value || savedId.value) return;
+                if (!isAdmin.value) {
+                    ElMessage.warning("保存到疾病库需要管理员权限");
+                    return;
+                }
+                saving.value = true;
+                try {
+                    const current = result.value;
+                    const snapshot = {
+                        field_sources: current.field_sources || {},
+                        field_variants: current.field_variants || {},
+                        epidemiology: current.epidemiology || [],
+                        code_match: current.code_match || null,
+                        sources: current.sources || [],
+                        warnings: current.warnings || [],
+                        filled_count: current.filled_count || 0,
+                        elapsed_ms: current.elapsed_ms || 0,
+                        generated_at: current.generated_at || "",
+                        model: current.model || ""
+                    };
+                    const created = await apiJson("/diseases", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ fields: current.fields, display_snapshot: snapshot })
+                    });
+                    savedId.value = created["疾病ID"] || "";
+                    result.value.fields = created;
+                    ElMessage.success(`已保存到疾病库：${savedId.value}`);
+                    await loadList();
+                } catch (error) {
+                    ElMessage.error(error.message || "保存失败");
+                } finally {
+                    saving.value = false;
+                }
+            };
+
+            const exportCurrent = async (format) => {
+                if (!result.value || exporting.value) return;
+                exporting.value = format;
+                try {
+                    const response = await fetch("/diseases/search/export", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ fields: result.value.fields, format })
+                    });
+                    if (!response.ok) throw new Error(await readErrorDetail(response, `导出失败（${response.status}）`));
+                    triggerDownload(await response.blob(), `疾病_${result.value.disease_name || "检索结果"}.${format}`);
+                    ElMessage.success("已导出当前检索结果");
+                } catch (error) {
+                    ElMessage.error(error.message || "导出失败");
+                } finally {
+                    exporting.value = "";
+                }
+            };
+
+            const loadList = async () => {
+                listLoading.value = true;
+                try {
+                    const params = new URLSearchParams();
+                    if (filters.q.trim()) params.set("q", filters.q.trim());
+                    if (filters.review_status) params.set("review_status", filters.review_status);
+                    params.set("limit", "500");
+                    const data = await apiJson(`/diseases?${params.toString()}`);
+                    rows.value = data.items || [];
+                    total.value = data.total || 0;
+                } catch (error) {
+                    ElMessage.error(error.message || "加载疾病库失败");
+                } finally {
+                    listLoading.value = false;
+                }
+            };
+            const switchSearch = () => {
+                if (detailMode.value) {
+                    detailMode.value = false;
+                    result.value = null;
+                    savedId.value = "";
+                    errorMessage.value = "";
+                    diseaseName.value = "";
+                }
+                view.value = "search";
+            };
+            const openLibrary = () => { view.value = "library"; loadList(); };
+            const backToLibrary = () => { openLibrary(); };
+
+            const updateLabel = (value) => {
+                const raw = String(value || "").trim();
+                const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+                if (!match) return raw ? raw + "更新此条信息" : "";
+                return `${match[1]}年${Number(match[2])}月${Number(match[3])}日更新此条信息`;
+            };
+            const resultFromSaved = (data) => {
+                const fields = {};
+                for (const header of HEADERS) fields[header] = data[header] === null || data[header] === undefined ? "" : data[header];
+                const snapshot = data.display_snapshot && typeof data.display_snapshot === "object" ? data.display_snapshot : null;
+                if (!snapshot) {
+                    // 旧记录没有展示快照：只用已保存的 48 个字段做简化展示，不报错。
+                    return {
+                        fields,
+                        field_sources: {},
+                        field_variants: {},
+                        epidemiology: [],
+                        code_match: null,
+                        sources: [],
+                        warnings: [],
+                        filled_count: HEADERS.filter((header) => String(fields[header] ?? "").trim() !== "").length,
+                        elapsed_ms: 0,
+                        generated_at: fields["更新时间"] || "",
+                        model: "",
+                        refreshed_at: data.refreshed_at || "",
+                        no_snapshot: true
+                    };
+                }
+                return {
+                    ...snapshot,
+                    fields,
+                    field_sources: snapshot.field_sources || {},
+                    field_variants: snapshot.field_variants || {},
+                    epidemiology: Array.isArray(snapshot.epidemiology) ? snapshot.epidemiology : [],
+                    code_match: snapshot.code_match || null,
+                    sources: Array.isArray(snapshot.sources) ? snapshot.sources : [],
+                    warnings: Array.isArray(snapshot.warnings) ? snapshot.warnings : [],
+                    filled_count: Number(snapshot.filled_count) || HEADERS.filter((header) => String(fields[header] ?? "").trim() !== "").length,
+                    elapsed_ms: Number(snapshot.elapsed_ms) || 0,
+                    generated_at: snapshot.generated_at || fields["更新时间"] || "",
+                    refreshed_at: data.refreshed_at || ""
+                };
+            };
+            const openDetail = async (row) => {
+                if (!row || !row["疾病ID"]) return;
+                try {
+                    const data = await apiJson(`/diseases/${encodeURIComponent(row["疾病ID"])}`);
+                    result.value = resultFromSaved(data);
+                    savedId.value = data["疾病ID"] || "";
+                    detailMode.value = true;
+                    errorMessage.value = "";
+                    view.value = "search";
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                } catch (error) {
+                    ElMessage.error(error.message || "读取疾病资料失败");
+                }
+            };
+            const updateRow = async (row) => {
+                if (!row || updatingId.value) return;
+                try {
+                    await ElMessageBox.confirm(
+                        `将重新在线检索并更新「${row["疾病名称"]}」，审核状态和备注会保留。是否继续？`,
+                        "更新疾病资料",
+                        { type: "warning", confirmButtonText: "开始更新", cancelButtonText: "取消" }
+                    );
+                } catch (error) {
+                    return;
+                }
+                const id = row["疾病ID"];
+                updatingId.value = id;
+                ElMessage.info(`正在重新检索并更新「${row["疾病名称"]}」…`);
+                try {
+                    const updated = await apiJson(`/diseases/${encodeURIComponent(id)}/refresh`, { method: "POST" });
+                    ElMessage.success(`更新成功${updated.refreshed_at ? "：" + updateLabel(updated.refreshed_at) : ""}`);
+                    await loadList();
+                } catch (error) {
+                    ElMessage.error(error.message || "更新失败");
+                } finally {
+                    updatingId.value = "";
+                }
+            };
+            const handleSelectionChange = (selection) => { selectedRows.value = selection || []; };
+            const statusType = (value) => ({ "已通过": "success", "已驳回": "danger" }[value] || "warning");
+            const removeRow = async (row) => {
+                try {
+                    await ElMessageBox.confirm(`确定删除「${row["疾病名称"]}」吗？`, "提示", { type: "warning" });
+                } catch (error) {
+                    return;
+                }
+                try {
+                    await apiJson(`/diseases/${encodeURIComponent(row["疾病ID"])}`, { method: "DELETE" });
+                    ElMessage.success("已删除");
+                    await loadList();
+                } catch (error) {
+                    ElMessage.error(error.message || "删除失败");
+                }
+            };
+
+            const exportSaved = async (format) => {
+                if (exportingSaved.value) return;
+                exportingSaved.value = format;
+                try {
+                    const selected = selectedRows.value || [];
+                    if (selected.length) {
+                        const response = await fetch("/diseases/export-selected", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ ids: selected.map((row) => row["疾病ID"]), format })
+                        });
+                        if (!response.ok) throw new Error(await readErrorDetail(response, `导出失败（${response.status}）`));
+                        triggerDownload(await response.blob(), `疾病库选中${selected.length}条.${format}`);
+                        ElMessage.success(`已导出勾选的 ${selected.length} 条疾病`);
+                        return;
+                    }
+                    const params = new URLSearchParams({ format });
+                    if (filters.q.trim()) params.set("q", filters.q.trim());
+                    if (filters.review_status) params.set("review_status", filters.review_status);
+                    await downloadFromGet(`/diseases/export?${params.toString()}`, `疾病库导出.${format}`);
+                    ElMessage.success("已导出疾病库数据");
+                } catch (error) {
+                    ElMessage.error(error.message || "导出失败");
+                } finally {
+                    exportingSaved.value = "";
+                }
+            };
+            const downloadTemplate = async () => {
+                try {
+                    await downloadFromGet("/diseases/template", "疾病信息模板.xlsx");
+                } catch (error) {
+                    ElMessage.error(error.message || "下载模板失败");
+                }
+            };
+            const chooseImport = () => fileInput.value && fileInput.value.click();
+            const importFile = async (event) => {
+                const file = event.target.files && event.target.files[0];
+                if (!file) return;
+                try {
+                    const data = await apiJson("/diseases/import", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/octet-stream" },
+                        body: file
+                    });
+                    const errors = (data.errors || []).length;
+                    ElMessage.success(`导入完成：新增 ${data.created}，更新 ${data.updated}，失败 ${errors}`);
+                    if (errors) {
+                        ElMessageBox.alert(
+                            (data.errors || []).map(item => `第 ${item.row} 行：${item.error}`).join("\n"),
+                            "部分行导入失败"
+                        );
+                    }
+                    await loadList();
+                } catch (error) {
+                    ElMessage.error(error.message || "导入失败");
+                } finally {
+                    event.target.value = "";
+                }
+            };
+
+            const logout = async () => {
+                try {
+                    await fetch("/auth/logout", { method: "POST" });
+                } finally {
+                    window.location.href = "/login";
+                }
+            };
+
+            onMounted(async () => {
+                await initAuth();
+            });
+            onBeforeUnmount(stopTimer);
+
+            return {
+                headers: HEADERS,
+                statHeaders: STAT_HEADERS,
+                statsRows,
+                sections: SECTIONS,
+                examples,
+                searchSteps,
+                columnWidth,
+                currentUser, isAdmin, view,
+                diseaseName, loading, errorMessage, result,
+                savedId, saving, exporting, exportingSaved,
+                elapsed, progressIndex,
+                rows, total, listLoading, filters, detailMode, updatingId, selectedRows, fileInput,
+                useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
+                saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
+                openDetail, updateRow, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
+                handleSelectionChange,
+                chooseImport, importFile, logout
+            };
+        }
+    }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount("#app");
+</script>
+</body>
+</html>

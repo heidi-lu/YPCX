@@ -4,12 +4,18 @@
     {
       "label": "test",
       "type": "shell",
-      "command": "${workspaceFolder}/venv/bin/python",
+      "command": "${workspaceFolder}\\venv\\Scripts\\python.exe",
       "args": [
         "-m",
         "pytest",
         "-q"
       ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
+      },
       "group": {
         "kind": "test",
         "isDefault": true
@@ -19,24 +25,30 @@
     {
       "label": "lint",
       "type": "shell",
-      "command": "${workspaceFolder}/venv/bin/ruff",
+      "command": "${workspaceFolder}\\venv\\Scripts\\ruff.exe",
       "args": [
         "check",
         "."
       ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
       "problemMatcher": []
     },
     {
       "label": "dev: backend",
       "type": "shell",
-      "command": "${workspaceFolder}/venv/bin/python",
+      "command": "${workspaceFolder}\\venv\\Scripts\\python.exe",
       "args": [
         "dev_server.py",
         "main:app",
         "8000"
       ],
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
       },
       "problemMatcher": [],
       "presentation": {
@@ -49,14 +61,17 @@
     {
       "label": "dev: market",
       "type": "shell",
-      "command": "${workspaceFolder}/venv/bin/python",
+      "command": "${workspaceFolder}\\venv\\Scripts\\python.exe",
       "args": [
         "dev_server.py",
         "market_module.app:app",
         "8001"
       ],
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
       },
       "problemMatcher": [],
       "presentation": {
@@ -68,8 +83,6 @@
     },
     {
       "label": "dev: start",
-      "type": "shell",
-      "command": "echo \"启动 backend:8000 + market:8001\"",
       "dependsOn": [
         "dev: backend",
         "dev: market"

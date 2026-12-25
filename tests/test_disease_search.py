@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""疾病在线检索的离线定向测试：不访问网络、不调用真实 LLM、不写库。"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import disease_search
+from disease_schema import HEADERS
+from llm_client import LLMResult
+
+
+def test_parse_links_extracts_and_dedupes():
+    raw = "指南：https://example.com/a.pdf，备用 http://example.com/b\nhttps://example.com/a.pdf\nwww.example.org/x。"
+    assert disease_search.parse_links(raw) == [
+        "https://example.com/a.pdf",
+        "http://example.com/b",
+        "https://www.example.org/x",
+    ]
+    assert disease_search.parse_links("") == []
+    assert disease_search.parse_links("   ") == []
+
+
+def test_value_normalizers():
+    assert disease_search._normalise_count("约 4570 万") == "4570万人"
+    assert disease_search._normalise_count("1.2亿人") == "1.2亿人"
+    assert disease_search._normalise_count("12,345 人") == "1.2345万人"
+    assert disease_search._normalise_count("1.5万台", "全国手术量") == "1.5万台"
+    assert disease_search._normalise_count("很多") == ""
+    assert disease_search._normalise_volume("50万") == "50万人"
+    assert disease_search._normalise_flag("是") == "是"
+    assert disease_search._normalise_flag("未开展") == "否"
+    assert disease_search._normalise_flag("不确定") == ""
+    assert disease_search._normalise_multi("喘息,咳嗽；喘息、气促") == "喘息；咳嗽；气促"
+    assert disease_search._coerce_citations(["S1", "S2、S9"], {"S1", "S2"}) == ["S1", "S2"]
+
+
+def test_empty_name_and_invalid_links_rejected():
+    with pytest.raises(ValueError):
+        disease_search.run_disease_search("", None)
+    with pytest.raises(ValueError):
+        disease_search.run_disease_search("哮喘", "这里没有链接")
+
+
+def test_no_sources_raises_clear_error(monkeypatch):
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+    with pytest.raises(disease_search.DiseaseSearchError):
+        disease_search.run_disease_search("哮喘", None)
+
+
+def test_run_disease_search_structures_fields_and_citations(monkeypatch):
+    sources = [
+        {
+            "kind": "user_link", "title": "测试指南", "url": "https://example.com/guide.pdf",
+            "site_name": "example.com", "date": "", "text": "哮喘是一种慢性气道炎症性疾病。患病率 3.2%，统计年份 2024。",
+        },
+        {
+            "kind": "web_search", "title": "科普页面", "url": "https://example.com/news",
+            "site_name": "example.com", "date": "2024-01-01", "text": "哮喘常见症状为喘息、气促。",
+        },
+    ]
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: (sources, []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+    captured = {}
+
+    def fake_chat(messages, **kwargs):
+        captured["messages"] = messages
+        captured["kwargs"] = kwargs
+        payload = {
+            "fields": {
+                "疾病名称": "支气管哮喘",
+                "疾病别名": "支气管哮喘,哮喘",
+                "疾病简介": "哮喘是一种慢性气道炎症性疾病。",
+                "疾病症状": "喘息、气促",
+                "确诊所需设备/检查": "肺功能检查；支气管激发试验",
+                "优先就诊医院类型": "三级综合医院；呼吸专科医院",
+                "分型占比": "T2高表达 70%；T2低表达 30%",
+                "主要治疗方式": "手术；化疗",
+                "治疗方案": "早期以手术为主；晚期以全身治疗为主。",
+                "治疗手术名称": "肺叶切除术",
+                "患病率": "3.2%",
+                "统计年份": "2024",
+                "全国患病人数": "1.2亿人",
+                "是否存在特定机构开展": "有",
+                "疾病ID": "不该由模型填写",
+            },
+            "field_sources": {
+                "疾病简介": ["S1", "S99"],
+                "疾病症状": "S2",
+                "患病率": ["S1"],
+            },
+            "epidemiology": [
+                {
+                    "患病率": "3.2%", "年发病率": "1.1%", "全国发病人数": "",
+                    "全国患病人数": "1.2亿人", "全国手术量": "", "全国住院人数": "",
+                    "全国就诊率": "", "诊断率": "", "预估全国年就诊患者量": "", "患者量": "",
+                    "统计年份": "2024", "统计口径": "中国；年龄标化", "source_ids": ["S1"],
+                },
+                {
+                    "患病率": "2.5%", "年发病率": "", "全国发病人数": "",
+                    "全国患病人数": "1亿人", "全国手术量": "", "全国住院人数": "",
+                    "全国就诊率": "", "诊断率": "", "预估全国年就诊患者量": "", "患者量": "",
+                    "统计年份": "2019", "统计口径": "中国", "source_ids": ["S2"],
+                },
+            ],
+            "field_variants": {
+                "分型占比": [
+                    {"text": "T2高表达 70%；T2低表达 30%", "sources": ["S1"]},
+                    {"text": "过敏性哮喘约80%；非过敏性约20%", "sources": ["S2"]},
+                ],
+                "疾病症状": [
+                    {"text": "喘息、气促", "sources": ["S1"]},
+                    {"text": "喘息，气促", "sources": ["S2"]},
+                ],
+            },
+            "used_sources": ["S1", "S2"],
+        }
+        return LLMResult(text=json.dumps(payload, ensure_ascii=False), provider="deepseek", model="test-model")
+
+    monkeypatch.setattr(disease_search.llm_client, "chat", fake_chat)
+
+    result = disease_search.run_disease_search("哮喘", "https://example.com/guide.pdf")
+
+    assert captured["kwargs"]["stage"] == "disease_search"
+    assert result["query"] == "哮喘"
+    assert result["disease_name"] == "支气管哮喘"
+    assert list(result["fields"]) == HEADERS
+    assert len(result["fields"]) == 48
+    assert "ICD-11编码" not in result["fields"]
+    assert result["fields"]["疾病别名"] == "支气管哮喘；哮喘"
+    assert result["fields"]["疾病症状"] == "喘息；气促"
+    assert result["fields"]["确诊所需设备/检查"] == "肺功能检查；支气管激发试验"
+    assert result["fields"]["优先就诊医院类型"] == "三级综合医院；呼吸专科医院"
+    assert result["fields"]["分型占比"] == "【S1】T2高表达 70%；T2低表达 30%\n【S2】过敏性哮喘约80%；非过敏性约20%"
+    assert result["field_sources"]["分型占比"] == ["S1", "S2"]
+    assert list(result["field_variants"]) == ["分型占比"]
+    assert result["fields"]["全国患病人数"] == "1.2亿人"
+    assert result["fields"]["统计口径"] == "中国；年龄标化"
+    assert result["fields"]["是否存在特定机构开展"] == "是"
+    # 系统字段不能被模型覆盖；来源自动取模型引用最多的主来源
+    assert result["fields"]["疾病ID"] == ""
+    assert "来源名称" not in result["fields"]
+    assert "来源URL" not in result["fields"]
+    assert result["fields"]["主要治疗方式"] == "手术；化疗"
+    assert result["fields"]["治疗方案"] == "早期以手术为主；晚期以全身治疗为主。"
+    assert result["fields"]["治疗手术名称"] == "肺叶切除术"
+    assert result["fields"]["审核状态"] == ""
+    assert result["fields"]["疾病编码"] == "J45.900"
+    assert result["code_match"]["name"] == "哮喘"
+    assert result["field_sources"]["患病率"] == ["S1"]
+    assert result["field_sources"]["疾病简介"] == ["S1"]
+    assert result["field_sources"]["疾病症状"] == ["S2"]
+    assert [len(result["epidemiology"]), result["epidemiology"][0]["统计年份"], result["epidemiology"][1]["统计年份"]] == [2, "2024", "2019"]
+    assert result["epidemiology"][0]["source_ids"] == ["S1"]
+    assert result["epidemiology"][1]["全国患病人数"] == "1亿人"
+    assert [item["kind"] for item in result["sources"]] == ["user_link", "web_search"]
+    assert all(item["used"] for item in result["sources"])
+    assert result["filled_count"] == sum(1 for value in result["fields"].values() if value not in ("", None))
+    assert result["warnings"] == []
+
+
+def test_guideline_excerpt_requires_strong_match_unless_title_matches():
+    pages = ("不相关页", "哮喘是常见病，哮喘需诊断和长期治疗。", "哮喘需要随访，哮喘可控制。", "哮喘需要规范用药，哮喘可长期控制。")
+    assert disease_search._guideline_excerpt("哮喘", pages, 4000) != ""
+    assert disease_search._guideline_excerpt("不存在的病名", pages, 4000) == ""
+    # 仅顺带提一句的病名：页数和每页重复次数都达不到阈值，不采用
+    incidental = ("这里只提到一次哮喘。", "其他内容。", "其他内容。")
+    assert disease_search._guideline_excerpt("哮喘", incidental, 4000) == ""
+    assert disease_search._guideline_excerpt("哮喘", incidental, 4000, title_matched=True) != ""
+
+
+def test_drug_pdf_info_fields_are_filled_from_pdf_sources(monkeypatch):
+    source = {
+        "kind": "drug_pdf",
+        "title": "药品申报PDF：测试药（test.pdf）",
+        "url": "https://example.com/test.pdf",
+        "site_name": "nhsa.gov.cn / 药品申报资料",
+        "date": "2026",
+        "file_name": "test.pdf",
+        "drug_name": "测试药",
+        "section_page": 2,
+        "text": "测试疾病基本情况原文。",
+    }
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([source], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+
+    def fake_chat(messages, **kwargs):
+        return LLMResult(
+            text=json.dumps({"fields": {"疾病名称": "测试病"}, "used_sources": ["S1"]}, ensure_ascii=False),
+            provider="deepseek", model="test-model",
+        )
+
+    monkeypatch.setattr(disease_search.llm_client, "chat", fake_chat)
+    result = disease_search.run_disease_search("测试病")
+
+    assert len(result["fields"]) == len(HEADERS) == 48
+    assert result["fields"]["药品申报信息中提及疾病信息1"] == "测试疾病基本情况原文。"
+    assert result["fields"]["药品申报信息中提及疾病信息2"] == ""
+
+
+def test_treatment_drugs_from_local_table_are_appended_and_deduped(monkeypatch):
+    from types import SimpleNamespace
+    import db
+    import models
+    import disease_search
+
+    rows = [
+        SimpleNamespace(
+            id=1, generic_name="美泊利珠单抗注射液", indication_short="血管炎",
+            indication_subtype="嗜酸性肉芽肿性多血管炎", indication_full="用于成人EGPA。",
+        ),
+        SimpleNamespace(
+            id=2, generic_name="本瑞利珠单抗注射液", indication_short="血管炎",
+            indication_subtype="嗜酸性肉芽肿性多血管炎", indication_full="用于成人EGPA的治疗。",
+        ),
+        SimpleNamespace(
+            id=3, generic_name="无关药片", indication_short="其他",
+            indication_subtype="其他", indication_full="无关内容",
+        ),
+    ]
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def order_by(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return rows
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+    monkeypatch.setattr(db, "SessionLocal", lambda: FakeSession())
+    fields = {"治疗药品名称": "糖皮质激素；美泊利珠单抗"}
+    added = disease_search._supplement_treatment_drugs("EGPA", fields)
+    assert added == ["本瑞利珠单抗注射液"]
+    assert fields["治疗药品名称"] == "糖皮质激素；美泊利珠单抗；本瑞利珠单抗注射液"
+
+    empty = {}
+    added = disease_search._supplement_treatment_drugs("EGPA", empty)
+    assert added == ["美泊利珠单抗注射液", "本瑞利珠单抗注射液"]
+
+
+def test_drug_pdf_info_prefers_untruncated_field_text(monkeypatch):
+    import disease_search
+
+    source = {
+        "kind": "drug_pdf", "title": "药品申报PDF：测试药（a.pdf）",
+        "url": "https://example.com/a.pdf", "site_name": "", "date": "",
+        "text": "原文前段", "field_text": "原文前段" + "原文后段" * 3000,
+    }
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([source], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+    monkeypatch.setattr(disease_search.llm_client, "chat", lambda *a, **k: LLMResult(
+        text=json.dumps({"fields": {"疾病名称": "测试病"}}, ensure_ascii=False),
+        provider="deepseek", model="test-model",
+    ))
+    monkeypatch.setattr(disease_search, "_supplement_treatment_drugs", lambda name, fields: [])
+    result = disease_search.run_disease_search("测试病")
+    assert result["fields"]["药品申报信息中提及疾病信息1"] == source["field_text"]
+    assert result["fields"]["药品申报信息中提及疾病信息3"] == ""
+    assert result["field_sources"]["药品申报信息中提及疾病信息1"] == ["S1"]
+    assert result["sources"][0]["kind"] == "drug_pdf"

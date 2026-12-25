@@ -39,8 +39,16 @@ def _section(lines: list[str], label: str) -> str:
             parts.append(text)
             if sum(len(p) for p in parts) > 3000:
                 break
-        return re.sub(r"\s+", "", "".join(parts))
+        return "\n".join(re.sub(r"\s+", "", part) for part in parts if str(part).strip())
     return ""
+
+
+def _drop_login_wall(text: str) -> str:
+    """未登录时正文会以「...登录」截断，这种不算说明书内容。"""
+    value = str(text or "").strip()
+    if re.search(r"(?:登录|展开)\s*$", value):
+        return ""
+    return value
 
 
 @C.with_browser_lock
@@ -151,12 +159,45 @@ def _parse_search_item(item: dict) -> dict:
     }
 
 
+def _parse_search_html(html: str, limit: int = 12) -> list[dict]:
+    """解析丁香搜索结果页（SSR 页面，requests 可直接拿到结果）。"""
+    soup = BeautifulSoup(html or "", "html.parser")
+    results: list[dict] = []
+    seen: set[str] = set()
+    for anchor in soup.select('a[href*="/pc/drug/"]'):
+        href = str(anchor.get("href") or "")
+        if not href or href in seen:
+            continue
+        seen.add(href)
+        parsed = _parse_search_item({
+            "href": href,
+            "text": anchor.get_text("\n", strip=True),
+        })
+        if not parsed["url"]:
+            continue
+        results.append(parsed)
+        if len(results) >= limit:
+            break
+    return results
+
+
 @C.with_browser_lock
 def search_candidates(name: str, manufacturer: str = "", limit: int = 12) -> list[dict]:
     """按药名搜丁香列表，返回全部可解析的搜索结果（不只第一条）。"""
     keyword = str(name or "").strip()
     if not keyword:
         return []
+    try:
+        response = _session().get(
+            f"https://drugs.dxy.cn/pc/search?keyword={quote(keyword)}", timeout=15)
+        if response.status_code == 200:
+            results = _parse_search_html(response.text, limit)
+            if results:
+                if manufacturer:
+                    results.sort(key=lambda x: 0 if _same_company(x.get("manufacturer", ""), manufacturer) else 1)
+                return results
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("💊 [用药助手] 请求搜索失败 %s: %s", keyword, exc)
     browser = C._get_browser()
     if browser is None:
         return []
@@ -194,8 +235,32 @@ def search_candidates(name: str, manufacturer: str = "", limit: int = 12) -> lis
     return results
 
 
+def _norm_brand(value: str) -> str:
+    return re.sub(r"[®™\s（）()·]", "", str(value or "")).lower()
+
+
+def _same_brand(left: str, right: str) -> bool:
+    a, b = _norm_brand(left), _norm_brand(right)
+    return bool(a and b and (a == b or a in b or b in a))
+
+
+def _label_data_from_lines(lines: list[str], target: str, title: str = "") -> dict | None:
+    data = {
+        "url": target, "title": title,
+        "indications": _section(lines, "适应症"),
+        "usage": _section(lines, "用法用量"),
+        "contraindication": _section(lines, "禁忌"),
+    }
+    for key in ("indications", "usage", "contraindication"):
+        data[key] = _drop_login_wall(data[key])
+    if not data["indications"] and not data["usage"]:
+        return None
+    return data
+
+
 @C.with_browser_lock
-def search(name: str, manufacturer: str = "") -> dict | None:
+def search(name: str, manufacturer: str = "", brand: str = "",
+           strict: bool = False) -> dict | None:
     """按药名搜说明书，返回 {"url", "title", "manufacturer"}。
 
     搜索结果里同一个通用名会有多家的产品（安道生 / 护贞 / 恒瑞…），
@@ -204,10 +269,18 @@ def search(name: str, manufacturer: str = "") -> dict | None:
     results = search_candidates(name, manufacturer)
     if not results:
         return None
+    if brand:
+        for item in results:
+            cand_brand = str(item.get("brand_name") or "")
+            title = str(item.get("title") or "")
+            if (cand_brand and _same_brand(brand, cand_brand)) or (brand in title):
+                return item
     if manufacturer:
         for item in results:
             if _same_company(item["manufacturer"], manufacturer):
                 return item
+    if strict:
+        return None
     return results[0]
 
 
@@ -238,6 +311,19 @@ def fetch(url: str) -> dict | None:
     target = str(url or "").strip()
     if not target:
         return None
+    try:
+        response = _session().get(target, timeout=20)
+        if response.status_code == 200:
+            soup = BeautifulSoup(response.text, "html.parser")
+            for tag in soup(["script", "style", "nav", "header", "footer"]):
+                tag.decompose()
+            lines = [line.strip() for line in soup.get_text("\n", strip=True).splitlines() if line.strip()]
+            title = str(soup.title.get_text(" ", strip=True)) if soup.title else ""
+            data = _label_data_from_lines(lines, target, title)
+            if data:
+                return data
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("💊 [用药助手] 请求说明书失败 %s: %s", target, exc)
     browser = C._get_browser()
     if browser is None:
         logger.warning("💊 [用药助手] 浏览器不可用")
@@ -247,15 +333,7 @@ def fetch(url: str) -> dict | None:
     title = str(browser.js("document.title") or "").strip()
     body = str(browser.js("document.body.innerText") or "")
     lines = [x.strip() for x in body.splitlines() if x.strip()]
-    data = {
-        "url": target, "title": title,
-        "indications": _section(lines, "适应症"),
-        "usage": _section(lines, "用法用量"),
-        "contraindication": _section(lines, "禁忌"),
-    }
-    if not data["indications"] and not data["usage"]:
-        return None
-    return data
+    return _label_data_from_lines(lines, target, title)
 
 
 @C.with_browser_lock

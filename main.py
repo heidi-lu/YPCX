@@ -29,8 +29,10 @@ from agent import (
     _normalize_disease_with_dict,
 )
 import cde_source
+import nmpa_source
 from market_module.app import app as market_app
 from disease_terms import DISEASE_ALIASES, DISEASE_VARIANTS
+from disease_routes import router as disease_router
 
 os.environ["ANYIO_BACKEND"] = "asyncio"
 
@@ -85,7 +87,14 @@ def page_market():
     return _page_file("market.html")
 
 
+@app.get("/disease", include_in_schema=False)
+@app.get("/disease.html", include_in_schema=False)
+def page_disease():
+    return _page_file("disease.html")
+
+
 app.include_router(auth_router)
+app.include_router(disease_router)
 app.mount("/market-api", market_app)
 
 NHI_DICT, _NHI_INDEX, _NHI_ALIAS, _NHI_ALIAS_NAME, _NHI_NORM, _NHI_NORM_NAME = {}, {}, {}, {}, {}, {}
@@ -225,11 +234,21 @@ def _term_in_text(term: str, text: str) -> bool:
     return term in text
 
 
+_INSURANCE_ABBREVIATIONS = {
+    "乙型肝炎": ("乙肝", "慢乙肝", "慢性乙型肝炎", "慢性乙肝", "乙型病毒性肝炎"),
+    "慢性乙型肝炎": ("乙肝", "慢乙肝", "乙型肝炎", "慢性乙肝", "乙型病毒性肝炎"),
+    "丙型肝炎": ("丙肝", "慢性丙型肝炎", "慢性丙肝", "丙型病毒性肝炎"),
+    "慢性丙型肝炎": ("丙肝", "丙型肝炎", "慢性丙肝", "丙型病毒性肝炎"),
+}
+
+
 def _disease_terms(raw: str) -> set[str]:
     canonical = _normalize_disease_with_dict(raw) or str(raw or "").strip()
     terms = {canonical, str(raw or "").strip()}
     for alias in DISEASE_ALIASES.get(canonical, []):
         terms.add(alias)
+    for term in list(terms):
+        terms.update(_INSURANCE_ABBREVIATIONS.get(term, ()))
     return {t for t in terms if t}
 
 
@@ -799,6 +818,23 @@ def _clamp_indication_approval_date(ind_date: str, china_date: str, country: str
     return ""
 
 
+def _fill_single_indication_listing_date(inds: list[dict], china_approval_date: str) -> None:
+    """只有一个中国适应症且日期为空时，适应症获批时间=药品中国上市时间。"""
+    date = str(china_approval_date or "").strip()
+    if not date:
+        return
+    china_inds = [
+        ind for ind in inds
+        if str(ind.get("approval_country") or "中国") == "中国"
+    ]
+    if len(china_inds) != 1:
+        return
+    ind = china_inds[0]
+    if ind.get("approval_date") or ind.get("_placeholder"):
+        return
+    ind["approval_date"] = date
+
+
 def _optional_text(value) -> str:
     text = str(value or "").strip()
     return "" if text in {"未提供", "未提及", "未知", "暂无", "无"} else text
@@ -996,25 +1032,55 @@ def _drop_web_full_text_duplicates(rows: list[dict]) -> list[dict]:
 
     网搜兜底偶尔会为同一通用名造出品牌/厂家略有出入的“幻影产品”，
     它的适应症全文与官方 PDF 行只差“本品”之类的字面差异。
+    没有官方档案的网搜行之间也按同一段全文去重；同一适应症重复时保留
+    日期最新的一条（官方来源优先）。
     """
     official = set()
     for row in rows:
         key = _full_text_key(row.get("indication_full"))
         if len(key) >= 6 and (row.get("nhsa_pdf_url") or row.get("nhsa_ppt_url")):
             official.add(key)
-    if not official:
-        return rows
-    result = []
+    filtered = []
     for row in rows:
         if row.get("origin_type") == "仿制":
-            result.append(row)
+            filtered.append(row)
             continue
         key = _full_text_key(row.get("indication_full"))
         if (len(key) >= 6 and key in official
                 and not (row.get("nhsa_pdf_url") or row.get("nhsa_ppt_url"))):
             continue
-        result.append(row)
-    return result
+        filtered.append(row)
+
+    groups: dict[tuple, list[int]] = {}
+    for idx, row in enumerate(filtered):
+        if row.get("origin_type") == "仿制":
+            continue
+        full_key = _full_text_key(row.get("indication_full"))
+        if len(full_key) < 6:
+            continue
+        group_key = (
+            _generic_core(row.get("generic_name")),
+            str(row.get("brand_name") or "").strip(),
+            str(row.get("manufacturer") or "").strip(),
+            str(row.get("approval_country") or ""),
+            full_key,
+        )
+        groups.setdefault(group_key, []).append(idx)
+
+    drop: set[int] = set()
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        keep = max(
+            idxs,
+            key=lambda i: (
+                1 if (filtered[i].get("nhsa_pdf_url") or filtered[i].get("nhsa_ppt_url")) else 0,
+                str(filtered[i].get("indication_approval_date")
+                    or filtered[i].get("approval_date") or ""),
+            ),
+        )
+        drop.update(i for i in idxs if i != keep)
+    return [row for idx, row in enumerate(filtered) if idx not in drop]
 
 
 def _merge_spec_rows(rows: list[dict]) -> list[dict]:
@@ -1073,6 +1139,7 @@ def flatten_to_rows(data: dict) -> list:
             ind for ind in product.get("indications", [])
             if _optional_text(ind.get("indication_short")) or _optional_text(ind.get("indication_full"))
         ]
+        _fill_single_indication_listing_date(inds, str(product.get("china_approval_date") or ""))
         
         # 死律执行：查字典，找最早进医保的适应症，用药品上市时间给它补齐获批时间
         if target_nhi and product.get("china_approval_date"):
@@ -1380,6 +1447,8 @@ def split_drug_names(raw: str) -> list[str]:
 
 @app.get("/query/stream")
 async def query_stream(request: Request, drug_names: str, current_user=Depends(require_user)):
+    # 用户重新发起查询：解除上一轮等待人工完成 NMPA 安全验证的临时拦截
+    nmpa_source.clear_manual_verification()
     # 每次查询前先清掉上一轮的草稿：草稿只服务当次查询，不保留
     _cleanup_drafts(all_drafts=True)
     actor = actor_snapshot(current_user)
@@ -1474,7 +1543,7 @@ async def query_stream(request: Request, drug_names: str, current_user=Depends(r
             )
             await queue.put({
                 "type": "done", "drug": name, "data": saved,
-                # 仿制药提示用：境内共几家、是否被 5 家上限截断
+                # 仿制药提示用：境内共几家、是否被 3 家上限截断
                 "generics_total": int(data.get("generics_total") or 0),
                 "generics_added": int(data.get("generics_added") or 0),
                 "generics_truncated": bool(data.get("generics_truncated")),
@@ -1750,6 +1819,30 @@ def approve_all(payload: dict, request: Request, db: Session = Depends(get_db),
         message=f"批量入库 {len(rows)} 条",
     )
     return {"approved": len(rows), "ids": [r.id for r in rows]}
+
+
+@app.post("/drugs/delete-rows")
+def delete_rows(payload: dict, request: Request, db: Session = Depends(get_db),
+                current_user=Depends(require_user)):
+    """批量删除：按 id 删除选中的已持久化行；已入库行仅管理员可删。"""
+    raw_ids = (payload or {}).get("ids") or []
+    ids = [int(i) for i in raw_ids if str(i).isdigit()]
+    ids = list(dict.fromkeys(ids))[:500]
+    if not ids:
+        raise HTTPException(status_code=400, detail="缺少 ids")
+    rows = db.query(Drug).filter(Drug.id.in_(ids)).all()
+    if any(row.status == "APPROVED" for row in rows) and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="普通用户不能删除已入库数据")
+    deleted_ids = [row.id for row in rows]
+    for row in rows:
+        db.delete(row)
+    db.commit()
+    write_audit(
+        "drug_bulk_delete", actor=actor_snapshot(current_user), request=request,
+        resource_type="drug", row_count=len(rows), extra={"ids": deleted_ids},
+        message=f"批量删除 {len(rows)} 条",
+    )
+    return {"deleted": len(rows), "ids": deleted_ids}
 
 
 @app.patch("/drugs/{drug_id}")

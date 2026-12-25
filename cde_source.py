@@ -145,13 +145,15 @@ class _Browser:
         visible = os.getenv("DSH_EDGE_VISIBLE", "").strip() in ("1", "true", "yes")
         pos = "200,120" if visible else "-2400,-2400"
         self.proc = subprocess.Popen(
-            [browser_path, "--disable-gpu", "--no-first-run", f"--window-position={pos}",
+            [browser_path, "--disable-gpu", "--disable-background-mode", "--no-first-run", f"--window-position={pos}",
              "--window-size=1280,900", f"--user-data-dir={profile}",
              f"--remote-debugging-port={self.port}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         target = None
-        for _ in range(80):
+        for _ in range(40):
+            if self.proc is not None and self.proc.poll() is not None:
+                break
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=2) as resp:
                     targets = json.loads(resp.read())
@@ -164,19 +166,39 @@ class _Browser:
             self.stop()
             return False
         self.ws = wsc.connect(target["webSocketDebuggerUrl"], max_size=None, legacy=True)
-        self.call("Page.enable")
-        self.call("Network.enable")
+        try:
+            self._raw_call("Page.enable")
+            self._raw_call("Network.enable")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("📘 [CDE] 浏览器初始化 CDP 失败: %s", exc)
+            self.stop()
+            return False
         return True
 
-    def call(self, method: str, **params):
+    def _raw_call(self, method: str, **params):
         with _browser_lock:
             self._mid += 1
             mid = self._mid
+            if self.ws is None:
+                raise RuntimeError("browser websocket is not open")
             self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
             while True:
                 msg = json.loads(self.ws.recv())
                 if msg.get("id") == mid:
                     return msg
+
+    def call(self, method: str, **params):
+        with _browser_lock:
+            try:
+                return self._raw_call(method, **params)
+            except Exception as exc:  # noqa: BLE001
+                # no close frame / keepalive timeout 后 websocket 已死，但对象还在；
+                # 必须关掉旧浏览器并重建一次，否则后面每个产品都会重复失败等待。
+                logger.warning("📘 [CDE] 浏览器连接断开，重建后重试: %s", exc)
+                self.stop()
+                if not self.start():
+                    raise
+                return self._raw_call(method, **params)
 
     def js(self, expression: str):
         result = self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
@@ -195,6 +217,31 @@ class _Browser:
                 if not needle or self.js(f"(document.body.innerText||'').includes({json.dumps(needle)})"):
                     return True
         return False
+
+    def show_window(self) -> bool:
+        """把浏览器窗口从屏幕外移回屏幕并置前，供人工完成网站验证。"""
+        try:
+            info = self.call("Browser.getWindowForTarget").get("result") or {}
+            window_id = info.get("windowId")
+            if window_id is None:
+                logger.warning("浏览器窗口置前失败：未取得 windowId")
+                return False
+            moved = self.call(
+                "Browser.setWindowBounds", windowId=window_id,
+                bounds={"left": 80, "top": 60, "width": 1280, "height": 900,
+                        "windowState": "normal"},
+            )
+            if moved.get("error"):
+                logger.warning("浏览器窗口移到屏幕内失败: %s", moved.get("error"))
+                return False
+            front = self.call("Page.bringToFront")
+            if front.get("error"):
+                logger.warning("浏览器窗口置前失败: %s", front.get("error"))
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("浏览器窗口置前异常: %s", exc)
+            return False
 
     def stop(self) -> None:
         """优先用 CDP Browser.close 正常关闭，避免 Edge 下次弹「还原页面」。"""

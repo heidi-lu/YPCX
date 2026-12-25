@@ -200,7 +200,8 @@ _REFERENCE_HINT = re.compile(r"参照药品|参比|对照药|阳性对照|原研
 
 def _extract_brand_from_text(clean_text: str) -> str:
     """从 PPT 文本里取商品名；跳过“参照药品：西妥昔单抗（爱必妥®）”这类对照药。"""
-    text = re.sub(r"\s+", "", str(clean_text or ""))
+    raw_text = str(clean_text or "")
+    text = re.sub(r"\s+", "", raw_text)
     # 1) 结构化写法：通用名/商品名 菲诺利单抗注射液/安佑平
     m = re.search(
         r"通用名\s*[/／]?\s*商品名\s*[：:]?\s*([^/／]{1,30}?)\s*[/／]\s*([^/／]{1,10}?)(?=英文名|注册规格|规格|商品名|通用名|$)",
@@ -211,14 +212,16 @@ def _extract_brand_from_text(clean_text: str) -> str:
         cand = m.group(2).strip(" ：:®™")
         if cand and 1 < len(cand) <= 8 and not _REFERENCE_HINT.search(window):
             return cand
-    # 2) “商品名：X”
-    for m in re.finditer(r"商品名\s*[：:]?\s*([\u4e00-\u9fa5A-Za-z®™]{1,12})", text):
+    # 2) “商品名：X”——按原始行读取，不能把下一行公司名拼进商品名
+    for m in re.finditer(r"商品名\s*[：:]?\s*([^\n\r；;，,。]{1,40})", raw_text):
         # “商品名：”本身就说明是本品；只防前面紧挨着“参照药品”的写法
-        window = text[max(0, m.start() - 10):m.start()]
+        window = raw_text[max(0, m.start() - 10):m.start()]
         if _REFERENCE_HINT.search(window):
             continue
-        cand = re.sub(r"[®™]", "", m.group(1))
-        cand = re.split(r"通用名|商品名|规格|包装|英文名|注册", cand)[0].strip()
+        # 同一行内品牌与厂家用空格分隔时，只取第一段
+        cand = re.split(r"\s+", m.group(1).strip())[0]
+        cand = re.sub(r"[®™]", "", cand)
+        cand = re.split(r"通用名|商品名|规格|包装|英文名|注册|上市许可|生产企业|企业名称|持有人", cand)[0].strip()
         if 1 < len(cand) <= 8 and cand not in {"通用名", "商品名"}:
             return cand
     # 3) （X®）——跳过对照药上下文
@@ -269,6 +272,91 @@ def _extract_ppt_guidelines_local(text: str) -> list[dict]:
     return out
 
 
+def _clean_ppt_guide_name(name: str) -> str:
+    value = re.sub(r"\s+", " ", str(name or "")).strip(" 　;；,，。")
+    # 去掉 PPT 里右上角的参考文献编号/星号，如“指南2”“（2025）1”“管理4*”。
+    value = re.sub(r"(?<=[\u4e00-\u9fa5])\d+[*＊]?$", "", value)
+    value = re.sub(r"(?<=[）)》])\d+[*＊]?$", "", value)
+    return value.strip()
+
+
+def _is_ppt_disease_heading(line: str) -> bool:
+    text = str(line or "").strip()
+    if not text or len(text) > 32 or text.startswith(("《", "#", "*", "·", "•")):
+        return False
+    if any(word in text for word in ("指南", "共识", "倡议", "学会", "协会", "杂志", "管理", "年版", "证据", "推荐")):
+        return False
+    if ":" in text or "：" in text:
+        return False
+    core = re.sub(r"[（(][^）)]*[）)]$", "", text).strip()
+    return bool(re.search(r"(癌|瘤|白血病|病|炎|综合征|哮喘|感染)$", core))
+
+
+def _extract_ppt_guidelines_slide(text: str) -> list[dict]:
+    """解析多行排版的“权威指南推荐”幻灯片。
+
+    这类 PPT 导出 PDF 后，病名、指南名和推荐被拆成多行，旧正则匹配不到。
+    这里按分组识别，只取明确的指南/共识名称，不摘要、不改名。
+    """
+    raw = str(text or "")
+    marker = raw.find("权威指南推荐")
+    if marker < 0:
+        return []
+    window = raw[marker:]
+    # 只解析这一页；下一页开始前 PDF 提取结果会出现空行。
+    page_end = re.search(r"\n\s*\n", window)
+    if page_end:
+        window = window[:page_end.start()]
+    lines = [line.strip() for line in window.splitlines() if line.strip()]
+    out: list[dict] = []
+    disease = ""
+    entries: list[dict] = []
+
+    def flush():
+        nonlocal entries
+        for item in entries:
+            item["name"] = _clean_ppt_guide_name(item.get("name", ""))
+            if item["name"] and disease:
+                out.append({"indication_short": disease, "name": item["name"], "recommendation": ""})
+        entries = []
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_ppt_disease_heading(line):
+            flush()
+            disease = line
+            idx += 1
+            continue
+        if not disease:
+            idx += 1
+            continue
+        # 接续“指南标题的年份行”或“机构名：下一行是指南名”的多行写法。
+        if entries and re.fullmatch(r"[（(]\d{4}(?:年版)?[）)]\d*[*＊]?", line):
+            entries[-1]["name"] = entries[-1]["name"] + line
+            idx += 1
+            continue
+        if line.startswith("《"):
+            combined = line
+            while "》" not in combined and idx + 1 < len(lines):
+                idx += 1
+                combined += lines[idx]
+            match = re.search(r"《([^》]+)》", combined)
+            if match:
+                entries.append({"name": match.group(1), "recommendation": ""})
+            idx += 1
+            continue
+        if line.endswith(("：", ":")) and idx + 1 < len(lines):
+            entries.append({"name": line + lines[idx + 1], "recommendation": ""})
+            idx += 2
+            continue
+        if len(line) >= 4 and re.search(r"(指南|共识|倡议|规范|推荐意见|管理指南)", line):
+            entries.append({"name": line, "recommendation": ""})
+        idx += 1
+    flush()
+    return out
+
+
 def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     res = {}
     text = _collect_ppt_text(ppt_bytes)
@@ -279,7 +367,8 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
     clean_text = re.sub(r'\s+', '', text)
     # 注册分类以 PDF 为准，PPT 不再重复解析；指南只从 PPT 取。
 
-    brand = _extract_brand_from_text(clean_text)
+    # 传入保留换行的原文：商品名和下一行公司名不能粘连
+    brand = _extract_brand_from_text(text)
     if brand:
         res["brand_name"] = brand
 
@@ -311,6 +400,8 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
 
     # 指南优先用本地正则（自带病名，格式规整），LLM 只作兜底
     local_guides = _extract_ppt_guidelines_local(text)
+    if not local_guides:
+        local_guides = _extract_ppt_guidelines_slide(text)
     if local_guides:
         res["guidelines"] = local_guides
         res["_guidelines_local"] = True
@@ -336,7 +427,7 @@ def _extract_ppt_info(ppt_bytes: bytes) -> dict:
         1. 病名只保留纯病名，绝对不能带“拟新增”三个字。
         2. 指南只提取原文明确出现的指南名和推荐内容，不要编造；同一条指南的多个推荐合并成一条。
         3. 找不到的字段返回空列表 []。
-        原文：{text[:8000]}"""
+        原文：{text[:24000]}"""
         result = llm_client.chat(
             [{"role": "user", "content": prompt}],
             stage="ppt",

@@ -52,7 +52,8 @@ _NUMBER_STYLES = (
     re.compile(r"【\s*(\d{1,2})\s*】"),
     re.compile(r"\[\s*(\d{1,2})\s*\]"),
     re.compile(r"(?<![\d.])(\d{1,2})\s*[.、]"),
-    re.compile(r"(?<![\d.])(\d{1,2})\s*[)）]"),
+    # 不把「HIV-1）」「（1）」这类缩写/括注里的数字当列表编号
+    re.compile(r"(?<![\dA-Za-z.．\-（(])(\d{1,2})\s*[)）]"),
     re.compile(r"[（(]\s*(\d{1,2})\s*[）)]"),
 )
 
@@ -63,7 +64,9 @@ def _split_by_number_style(block: str, pattern) -> list[str] | None:
         return None
     # “其中包括：1）…2）…”是同一适应症下的子条件，不能拆成独立适应症
     prefix = block[:matches[0].start()]
-    if re.search(r"(?:包括|如下|以下)\s*[：:]?\s*$", prefix):
+    if re.search(r"(?:包括|如下|以下|下列|其中)[^。；;]{0,80}[：:]$", prefix):
+        return None
+    if re.search(r"(?:患者|人群|病例)[：:]$", prefix):
         return None
     selected, expected = [], 1
     for match in matches:
@@ -277,7 +280,7 @@ def is_complete_indication_text(text: str) -> bool:
         return False
     if re.match(r"^(?:或|及)", value):
         return False
-    if re.search(r"[和或及与、；;：:]$", value):
+    if re.search(r"[和或及与、；;：:，,（(【\[]$", value):
         return False
     for left, right in (("（", "）"), ("(", ")"), ("【", "】")):
         if value.count(left) != value.count(right):
@@ -399,6 +402,8 @@ def _short(part: str) -> str:
         short = "胃癌"
     elif "微卫星" in body or "MSI" in body:
         short = "实体瘤"
+    if "艾滋病" not in body and ("HIV" in body.upper() or "人类免疫缺陷病毒" in body):
+        short = "HIV感染"
     cands = re.findall(r"([\u4e00-\u9fa5]{2,12}(?:癌|瘤|病))", body)
     if "相关适应症" in body and len(set(cands)) >= 2:
         short = "其他癌症"
@@ -483,6 +488,9 @@ def _first_disease_in(text: str) -> str:
 def _normalize_short_candidate(candidate: str, full) -> str:
     if "相关适应症" in str(full) and len(set(_DISEASE_TOKEN_RE.findall(str(full)))) >= 2:
         return "其他癌症"
+    if ("艾滋病" not in str(full)
+            and ("HIV" in str(full).upper() or "人类免疫缺陷病毒" in str(full))):
+        return "HIV感染"
     for prefix in _STAGE_PREFIXES:
         if candidate.startswith(prefix):
             candidate = candidate[len(prefix):]

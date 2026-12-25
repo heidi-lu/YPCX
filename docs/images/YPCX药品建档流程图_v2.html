@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>YPCX 药品建档流程图 v2</title>
+<style>html,body{margin:0;padding:0;background:#f8fafc;overflow:hidden}svg{display:block}</style></head>
+<body><svg xmlns="http://www.w3.org/2000/svg" width="1500" height="2760" viewBox="0 0 1500 2760">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+</marker>
+</defs>
+<rect x="0" y="0" width="1500" height="2760" fill="#f8fafc"/>
+<text x="750" y="60" font-size="40" fill="#0f172a" font-weight="700" text-anchor="middle">YPCX 药品建档流程图 v2</text>
+<text x="750" y="96" font-size="18" fill="#64748b" font-weight="400" text-anchor="middle">2026-12-15 确认版 · 从上到下阅读 · 以 NMPA 搜索页为建档源</text>
+<rect x="600" y="135" width="300" height="52" rx="26" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="1.6"/>
+<text x="750" y="168" font-size="20" fill="#ffffff" font-weight="700" text-anchor="middle">开始：输入药名（支持批量）</text>
+<line x1="750" y1="187" x2="750" y2="210" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="420" y="214" width="660" height="78" rx="14" fill="#ffffff" stroke="#94a3b8" stroke-width="1.6"/>
+<text x="750" y="246" font-size="23" fill="#1f2937" font-weight="700" text-anchor="middle">清洗（编码层）：去特殊符号</text>
+<text x="750" y="275" font-size="16" fill="#475569" font-weight="400" text-anchor="middle">NFKC + 首尾符号 / 空括号；不改药名语义</text>
+<line x1="750" y1="292" x2="750" y2="328" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="240" y="334" width="1020" height="556" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.6"/>
+<path d="M 256 334 L 1244 334 Q 1260 334 1260 350 L 1260 390 L 240 390 L 240 350 Q 240 334 256 334 Z" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.6"/>
+<text x="268" y="370" font-size="22" fill="#0f172a" font-weight="700" text-anchor="start">第 1 步 · NMPA 数据查询（境外 + 境内都查）</text>
+<text x="1236" y="369" font-size="14.5" fill="#334155" font-weight="400" text-anchor="end">以 NMPA 页面文本建档</text>
+<rect x="280" y="408" width="440" height="84" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+<text x="500" y="440" font-size="19" fill="#1f2937" font-weight="700" text-anchor="middle">境外生产药品（lookup）</text>
+<text x="500" y="470" font-size="16" fill="#475569" font-weight="400" text-anchor="middle">只取时间最早的那家（进口）</text>
+<rect x="760" y="408" width="450" height="84" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+<text x="985" y="440" font-size="19" fill="#1f2937" font-weight="700" text-anchor="middle">境内生产药品（list_domestic）</text>
+<text x="985" y="470" font-size="16" fill="#475569" font-weight="400" text-anchor="middle">最早 = 原研候选 · 其余仿制 · 最多 5 家</text>
+<line x1="500" y1="492" x2="500" y2="510" stroke="#64748b" stroke-width="2.4"/>
+<line x1="985" y1="492" x2="985" y2="510" stroke="#64748b" stroke-width="2.4"/>
+<line x1="500" y1="510" x2="985" y2="510" stroke="#64748b" stroke-width="2.4"/>
+<line x1="750" y1="510" x2="750" y2="528" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="320" y="530" width="860" height="66" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
+<text x="750" y="568" font-size="17.2" fill="#1f2937" font-weight="600" text-anchor="middle">得到：通用名 · 商品名（仅中文） · 厂家（可空） · 剂型 · 规格（全部并列） · 批准日期/年份</text>
+<line x1="750" y1="596" x2="750" y2="610" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="320" y="612" width="860" height="76" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+<text x="750" y="640" font-size="17.2" fill="#1d4ed8" font-weight="700" text-anchor="middle">去重键：通用名 + 商品名 + 厂家（不分规格；空厂家也建档 / 合并）</text>
+<text x="750" y="667" font-size="15.2" fill="#334155" font-weight="400" text-anchor="middle">批准文号 / 注册证号不展示；批准年份取最早</text>
+<line x1="750" y1="688" x2="750" y2="702" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="320" y="704" width="860" height="166" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
+<text x="750" y="734" font-size="18.5" fill="#1f2937" font-weight="700" text-anchor="middle">原研 / 仿制：先初判，再由 PDF 二次验证</text>
+<text x="342" y="762" font-size="15.2" fill="#1f2937" font-weight="400" text-anchor="start">① 有境外药：境外时间最早的那家 → 暂定原研（进口）</text>
+<text x="342" y="788" font-size="15.2" fill="#1f2937" font-weight="400" text-anchor="start">② 无境外药：境内时间最早的那家 → 暂定原研（国产）</text>
+<text x="342" y="814" font-size="15.2" fill="#1f2937" font-weight="400" text-anchor="start">③ 其余境内企业 → 仿制；境外 / 境内仿制均最多 5 家</text>
+<text x="342" y="840" font-size="15.2" fill="#1f2937" font-weight="400" text-anchor="start">④ PDF/PPT 注册分类、厂家直接覆盖；无 PDF 用目录集参比制剂 / 原研厂家字典；仍不确定 → 原研待确认</text>
+<line x1="750" y1="890" x2="750" y2="916" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="240" y="920" width="1020" height="900" rx="14" fill="#ffffff" stroke="#86efac" stroke-width="1.6"/>
+<path d="M 256 920 L 1244 920 Q 1260 920 1260 936 L 1260 976 L 240 976 L 240 936 Q 240 920 256 920 Z" fill="#d1fae5" stroke="#86efac" stroke-width="1.6"/>
+<text x="268" y="956" font-size="22" fill="#0f172a" font-weight="700" text-anchor="start">第 2 步 · 通用名去重 → 逐个查医保局申报材料（PDF / PPT）</text>
+<text x="1236" y="955" font-size="14.5" fill="#334155" font-weight="400" text-anchor="end">先看材料能返回多少</text>
+<rect x="430" y="1000" width="640" height="50" rx="14" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.6"/>
+<text x="750" y="1033" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">医保局：按通用名查申报材料</text>
+<line x1="750" y1="1050" x2="750" y2="1066" stroke="#64748b" stroke-width="2.4"/>
+<line x1="405" y1="1066" x2="1080" y2="1066" stroke="#64748b" stroke-width="2.4"/>
+<line x1="405" y1="1066" x2="405" y2="1088" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<line x1="730" y1="1066" x2="730" y2="1088" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<line x1="1080" y1="1066" x2="1080" y2="1088" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1090" width="270" height="74" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+<text x="405" y="1119" font-size="19" fill="#1f2937" font-weight="700" text-anchor="middle">无 PDF / PPT</text>
+<text x="405" y="1145" font-size="14.5" fill="#475569" font-weight="400" text-anchor="middle">医保局没有材料</text>
+<rect x="570" y="1090" width="310" height="74" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>
+<text x="725" y="1119" font-size="19" fill="#1f2937" font-weight="700" text-anchor="middle">有，但只返回部分</text>
+<text x="725" y="1145" font-size="14.2" fill="#475569" font-weight="400" text-anchor="middle">缺商品名 / 上市时间 / 用法用量任一</text>
+<rect x="920" y="1090" width="320" height="74" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="1080" y="1119" font-size="19" fill="#1f2937" font-weight="700" text-anchor="middle">完整 PDF / PPT</text>
+<text x="1080" y="1145" font-size="14.5" fill="#475569" font-weight="400" text-anchor="middle">字段齐全</text>
+<line x1="405" y1="1164" x2="405" y2="1184" stroke="#64748b" stroke-width="2.4"/>
+<line x1="725" y1="1164" x2="725" y2="1184" stroke="#64748b" stroke-width="2.4"/>
+<line x1="405" y1="1184" x2="725" y2="1184" stroke="#64748b" stroke-width="2.4"/>
+<line x1="565" y1="1184" x2="565" y2="1200" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1200" width="610" height="58" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="575" y="1234" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">1. 厂家官网说明书：搜索「药品名 + 说明书」，识别官网</text>
+<line x1="575" y1="1258" x2="575" y2="1272" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1274" width="610" height="58" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="575" y="1308" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">有 → 解析：适应症、用法用量（只补空缺）</text>
+<line x1="575" y1="1332" x2="575" y2="1346" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1348" width="610" height="58" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="575" y="1382" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">没有 / CDE 无 → CDE 说明书（通用名 + 厂家）</text>
+<line x1="575" y1="1406" x2="575" y2="1420" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1422" width="610" height="58" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="575" y="1456" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">→ 用药助手 / 百度百科 补剩余</text>
+<line x1="575" y1="1480" x2="575" y2="1494" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1496" width="610" height="58" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="575" y="1530" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">→ 39 药品通 补剩余</text>
+<line x1="575" y1="1554" x2="575" y2="1568" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="1570" width="610" height="84" rx="14" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="575" y="1604" font-size="15.3" fill="#1f2937" font-weight="600" text-anchor="middle">仍缺：仅对 药品上市时间、适应症获批时间 做网搜</text>
+<text x="575" y="1630" font-size="14.2" fill="#475569" font-weight="400" text-anchor="middle">（目录集 / 百科 / 网搜摘要，带来源）；其他缺 → 留空 + 备注</text>
+<text x="575" y="1684" font-size="13.8" fill="#475569" font-weight="400" text-anchor="middle">指南缺失不补；说明书链接：有官网 / CDE 说明书才挂，否则空</text>
+<line x1="1080" y1="1164" x2="1080" y2="1198" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="920" y="1200" width="320" height="330" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<text x="1080" y="1229" font-size="17" fill="#14532d" font-weight="700" text-anchor="middle">PDF / PPT 可返回字段</text>
+<text x="936" y="1256" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">通用名 / 商品名</text>
+<text x="936" y="1278" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">厂家（企业 / 持有人）</text>
+<text x="936" y="1300" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">注册分类（二次验证）</text>
+<text x="936" y="1322" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">首次上市时间（= 药品上市时间）</text>
+<text x="936" y="1344" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">剂型 / 规格</text>
+<text x="936" y="1366" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">适应症 / 用法用量</text>
+<text x="936" y="1388" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">指南（部分；缺了不补）</text>
+<text x="936" y="1410" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">适应症获批时间（部分）</text>
+<text x="936" y="1432" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">— 通用名 / 厂家取 PDF 中文</text>
+<text x="936" y="1454" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">— 完整档不跑说明书</text>
+<text x="936" y="1476" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">— 说明书链接可空</text>
+<line x1="750" y1="1820" x2="750" y2="1852" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="360" y="1855" width="780" height="100" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.6"/>
+<text x="750" y="1890" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 3 步 · 原研补国外最新获批适应症 → think 模型归一</text>
+<text x="750" y="1922" font-size="16.3" fill="#334155" font-weight="400" text-anchor="middle">仅原研；国外获批独立行、不参与中国医保匹配；简称 = 大类，分型 = 具体病名</text>
+<line x1="750" y1="1955" x2="750" y2="1982" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="360" y="1985" width="780" height="112" rx="14" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.6"/>
+<text x="750" y="2020" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 4 步 · 医保字典匹配</text>
+<text x="750" y="2050" font-size="16.3" fill="#334155" font-weight="400" text-anchor="middle">通用名 + 剂型归一 + 适应症全文</text>
+<text x="750" y="2076" font-size="16.0" fill="#334155" font-weight="400" text-anchor="middle">→ 适应症进医保时间（行级）；医保限制 / 医保支付价格（产品级，最新）</text>
+<line x1="750" y1="2097" x2="750" y2="2122" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="270" y="2125" width="960" height="166" rx="14" fill="#fff7ed" stroke="#fb923c" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="750" y="2156" font-size="19" fill="#9a3412" font-weight="700" text-anchor="middle">日期校验（按年份）</text>
+<text x="295" y="2186" font-size="15.0" fill="#1f2937" font-weight="400" text-anchor="start">• 药品上市时间 ≥ 批准药品上市年份；老药（2010 年前 / 进医保年份 &lt; 批准年份）例外</text>
+<text x="295" y="2211" font-size="15.0" fill="#1f2937" font-weight="400" text-anchor="start">• 原研：适应症获批 &lt; 适应症进医保年份；不满足 → 丢弃该获批时间 + 备注</text>
+<text x="295" y="2236" font-size="15.0" fill="#1f2937" font-weight="400" text-anchor="start">• 仿制：上市时间 ≤ 该行适应症进医保年份；不满足 → 该行医保时间丢弃 + 备注</text>
+<text x="295" y="2261" font-size="15.0" fill="#1f2937" font-weight="400" text-anchor="start">• 违反规则宁可不写；日期来源：首次上市时间 / 目录集 / 说明书 / 百科 / 网搜摘要（带来源）</text>
+<line x1="750" y1="2291" x2="750" y2="2320" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="360" y="2325" width="780" height="100" rx="14" fill="#fefce8" stroke="#eab308" stroke-width="1.6"/>
+<text x="750" y="2359" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 5 步 · 药品价格（兔灵网）</text>
+<text x="750" y="2391" font-size="16.5" fill="#334155" font-weight="400" text-anchor="middle">按 规格 + 厂家 对应；写入一块，例：（5g/瓶：70元，10g/瓶：140元）</text>
+<line x1="750" y1="2425" x2="750" y2="2452" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="360" y="2455" width="780" height="110" rx="14" fill="#faf5ff" stroke="#a78bfa" stroke-width="1.6"/>
+<text x="750" y="2489" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 6 步 · 入库 DRAFT（待审核）</text>
+<text x="750" y="2520" font-size="16.0" fill="#334155" font-weight="400" text-anchor="middle">查询结果先存 DRAFT；人工点「入库」→ APPROVED</text>
+<text x="750" y="2544" font-size="16.0" fill="#334155" font-weight="400" text-anchor="middle">未入库草稿：重启后端 / 下次查询前清空</text>
+<text x="750" y="2620" font-size="14.5" fill="#475569" font-weight="400" text-anchor="middle">编码：NMPA 页面建档（通用名 / 商品名 / 厂家取页面文本）可避开 PDF 部首字；</text>
+<text x="750" y="2646" font-size="14.5" fill="#475569" font-weight="400" text-anchor="middle">PDF / 说明书文本仍统一做 Unicode 部首等价归一（标准表，不手写字典），残留部首字记日志。</text>
+<text x="750" y="2682" font-size="14.2" fill="#475569" font-weight="400" text-anchor="middle">界面只加「批准药品上市年份」一列（放在药品上市日期旁）；批准文号 / 注册证号不展示；批准年份取最早；老药显示「不晚于YYYY年」。</text>
+</svg></body></html>

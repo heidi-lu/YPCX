@@ -110,6 +110,7 @@
         .tabulator .tabulator-row:hover { background-color: rgba(239, 246, 255, 0.8) !important; }
         
         .long-text-cell { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; white-space: normal; line-height: 1.5; font-size: 12px; color: #475569; word-break: break-all; }
+        .indication-full-cell { white-space: pre-wrap; word-break: break-word; line-height: 1.5; font-size: 12px; color: #475569; }
         .full-text-link { display: inline-block; margin-top: 4px; color: #2563eb; font-size: 12px; cursor: pointer; text-decoration: underline; }
         .link-btn { color: #2563eb; text-decoration: none; font-weight: 500; }
         /* 数据来源说明：上市时间缺失时的小字提示 */
@@ -176,7 +177,11 @@
             display: none !important; 
         }
         
-        .tabulator .tabulator-row .tabulator-cell { border-right: none !important; padding: 12px 12px !important; color: #334155; }
+        .tabulator .tabulator-row .tabulator-cell {
+            border-right: none !important; padding: 12px 12px !important; color: #334155;
+            white-space: normal !important; word-break: break-word; overflow-wrap: anywhere;
+            text-overflow: clip; line-height: 1.55; overflow: hidden !important;
+        }
         
         .tabulator-row {
             min-height: 45px !important;
@@ -192,10 +197,11 @@
                     <span class="logo-icon">💊</span>
                     <span>药品信息查询</span>
                 </div>
-                <div class="nav-links">
-                    <button class="nav-btn active">药品基础库</button>
-                    <button class="nav-btn" onclick="window.location.href='market.html'">市场信息</button>
-                </div>
+<div class="nav-links">
+<button class="nav-btn active">药品基础库</button>
+<button class="nav-btn" onclick="window.location.href='market.html'">市场信息</button>
+<button class="nav-btn" onclick="window.location.href='disease.html'">疾病信息</button>
+</div>
                 <div class="user-area" v-if="currentUser">
                     <span class="user-name">{{ currentUser.username }}（{{ currentUser.role === 'admin' ? '管理员' : '普通员工' }}）</span>
                     <a class="user-link" v-if="isAdmin" href="/admin.html">管理后台</a>
@@ -238,7 +244,6 @@
                     <div class="progress-item-head">
                         <span>{{ item.drug }}</span>
                         <span style="display:flex; align-items:center; gap:8px;">
-                            <el-button v-if="item.status === 'success'" size="small" type="success" plain @click="approveDrug(item.drug)" style="height:24px; padding:0 8px;">入库</el-button>
                             <span :class="['badge', 'badge-' + item.status]">{{ statusLabel(item.status) }}</span>
                         </span>
                     </div>
@@ -249,11 +254,13 @@
 
         <div class="card">
             <div class="table-toolbar">
-                <el-input v-model="globalSearch" placeholder="全局搜索..." clearable @input="onGlobalSearch" @clear="onGlobalSearch('')" style="border-radius: 10px; width: 300px;" />
+                <el-input v-model="globalSearch" placeholder="全局搜索..." clearable @input="onGlobalSearch" @clear="onGlobalSearch('')" style="border-radius: 10px; width: 300px;"></el-input>
                 <span class="toggle-chip" :class="{ active: onlyPending }" @click="onlyPending = !onlyPending; applyFilters()">只看待反馈</span>
                 <span class="toggle-chip" :class="{ active: onlyApproved }" @click="onlyApproved = !onlyApproved; applyFilters()">只看已入库</span>
                 <span class="toggle-chip" :class="{ active: onlyRejected }" @click="onlyRejected = !onlyRejected; applyFilters()">只看已拒绝</span>
                 <el-button size="small" type="success" @click="approveAll" style="border-radius: 8px;">一键入库</el-button>
+                <el-button size="small" type="success" plain @click="batchApprove" style="border-radius: 8px;">批量入库</el-button>
+                <el-button size="small" type="danger" plain @click="batchDelete" style="border-radius: 8px;">批量删除</el-button>
                 <span style="margin-left:auto; display:flex; align-items:center; gap:6px;">
                     <span style="font-size:12px;color:#64748b;">适应症排序</span>
                     <el-select v-model="indicationSortMode" size="small" style="width:110px;" @change="resortTable">
@@ -281,9 +288,10 @@
                 </el-form-item>
                 <el-form-item label="商品名"><el-input v-model="editForm.brand_name"></el-input></el-form-item>
                 <el-form-item label="厂家"><el-input v-model="editForm.manufacturer"></el-input></el-form-item>
-                <el-form-item label="原研/仿制">
+                <el-form-item label="原研/改良/仿制">
                     <el-select v-model="editForm.origin_type" style="width: 100%;">
                         <el-option label="原研" value="原研"></el-option>
+                        <el-option label="改良型新药" value="改良型新药"></el-option>
                         <el-option label="仿制" value="仿制"></el-option>
                     </el-select>
                 </el-form-item>
@@ -314,6 +322,19 @@
                 </div>
             </el-form>
         </el-drawer>
+
+        <el-dialog v-model="alertVisible" title="⚠️ 操作异常（请处理后再继续）" width="620px"
+                   :close-on-click-modal="false" :close-on-press-escape="false"
+                   :show-close="false" append-to-body>
+            <div style="white-space:pre-wrap; word-break:break-word; line-height:1.7;">以下问题需要处理，弹窗不会自动消失：</div>
+            <div style="max-height:50vh; overflow:auto; margin-top:10px;">
+                <div v-for="(msg, idx) in alertMessages" :key="idx"
+                     style="padding:10px 12px; margin-bottom:8px; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; color:#991b1b; white-space:pre-wrap; word-break:break-word;">{{ msg }}</div>
+            </div>
+            <template #footer>
+                <el-button type="danger" @click="dismissPersistentAlert">我知道了</el-button>
+            </template>
+        </el-dialog>
     </div>
 
     <script src="https://unpkg.com/vue@3.3.13/dist/vue.global.js"></script>
@@ -394,8 +415,7 @@
             const note = String(row.data_note || "").trim();
             const tag = note.startsWith("参考") ? `<span class="data-note">（${escapeHtml(note)}）</span>` : "";
             if (!val) return tag;
-            return `<div><div class="long-text-cell" title="${escapeHtml(val)}">${escapeHtml(val)}</div>`
-                + `<span class="full-text-link" data-text="${escapeHtml(val)}" onclick="showLongText(this.dataset.text)">查看全文</span>${tag}</div>`;
+            return `<div class="indication-full-cell">${escapeHtml(val)}${tag}</div>`;
         }
 
         function linkFormatter(cell) {
@@ -500,22 +520,66 @@
                 const currentUser = ref(null);
                 const isAdmin = ref(false);
 
+                // 持久错误弹窗：不自动消失，只能点“我知道了”；刷新页面后仍保留未确认的错误。
+                const ALERT_STORAGE_KEY = "ypcx_persistent_alerts_v1";
+                const readStoredAlerts = () => {
+                    try {
+                        const stored = JSON.parse(sessionStorage.getItem(ALERT_STORAGE_KEY) || "[]");
+                        return Array.isArray(stored)
+                            ? stored.filter((item) => typeof item === "string" && item.trim())
+                            : [];
+                    } catch (e) {
+                        return [];
+                    }
+                };
+                const alertMessages = ref(readStoredAlerts());
+                const alertVisible = ref(alertMessages.value.length > 0);
+                const persistAlerts = () => {
+                    try {
+                        if (alertMessages.value.length) {
+                            sessionStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify(alertMessages.value));
+                        } else {
+                            sessionStorage.removeItem(ALERT_STORAGE_KEY);
+                        }
+                    } catch (e) { /* 浏览器禁用存储时仍在当前页面显示 */ }
+                };
+                const showPersistentError = (message) => {
+                    const text = String(message == null ? "" : message).trim() || "未知错误";
+                    if (!alertMessages.value.includes(text)) alertMessages.value.push(text);
+                    alertVisible.value = true;
+                    persistAlerts();
+                };
+                const dismissPersistentAlert = () => {
+                    alertVisible.value = false;
+                    alertMessages.value = [];
+                    persistAlerts();
+                };
+
                 const initAuth = async () => {
-                    const res = await fetch("/auth/me", { credentials: "same-origin" });
-                    const data = await res.json();
-                    if (!data.authenticated) {
-                        window.location.href = "/login";
+                    try {
+                        const res = await fetch("/auth/me", { credentials: "same-origin" });
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        const data = await res.json();
+                        if (!data.authenticated) {
+                            window.location.href = "/login";
+                            return false;
+                        }
+                        csrfToken = data.csrf_token || "";
+                        currentUser.value = data.user;
+                        isAdmin.value = data.user && data.user.role === "admin";
+                        window.__ypcxIsAdmin = !!isAdmin.value;
+                        if (data.user && data.user.must_change_password) {
+                            window.location.href = "/change-password";
+                            return false;
+                        }
+                        return true;
+                    } catch (e) {
+                        console.error(e);
+                        if (!String(e.message || e).includes("登录已失效")) {
+                            showPersistentError(`无法连接后端服务，请检查网络或服务状态：${e.message || e}`);
+                        }
                         return false;
                     }
-                    csrfToken = data.csrf_token || "";
-                    currentUser.value = data.user;
-                    isAdmin.value = data.user && data.user.role === "admin";
-                    window.__ypcxIsAdmin = !!isAdmin.value;
-                    if (data.user && data.user.must_change_password) {
-                        window.location.href = "/change-password";
-                        return false;
-                    }
-                    return true;
                 };
 
                 const logout = async () => {
@@ -529,36 +593,41 @@
                 };
 
                 const columnDefs = [
-                    
-                    { title: "通用名", field: "generic_name", width: 150, frozen: true },
-                    { title: "商品名", field: "brand_name", width: 110, frozen: true },
-                    { title: "厂家", field: "manufacturer", width: 180 },
-                    { title: "国产/进口", field: "origin_region", width: 90 },
-                    { title: "原研/仿制", field: "origin_type", width: 100 },
-                    { title: "适应症简称", field: "indication_short", width: 130 },
-                    { title: "适应症分型", field: "indication_subtype", width: 170 },
-                    { title: "获批国家", field: "approval_country", width: 90 },
-                    { title: "药品上市时间", field: "china_approval_date", width: 180, formatter: approvalDateNoteFormatter },
-                    { title: "适应症全称", field: "indication_full", width: 250, formatter: indicationFullFormatter },
-                    { title: "适应症获批时间", field: "indication_approval_date", width: 150, formatter: approvalDateFormatter },
-                    { title: "药品进医保时间", field: "drug_insurance_date", width: 130 },
-                    { title: "适应症进医保时间", field: "insurance_status_text", width: 210, formatter: insuranceStatusFormatter },
-                    { title: "指南提及", field: "guideline_recommendation", width: 200, formatter: longTextFormatter },
-                    { title: "指南名称", field: "guideline_name", width: 180, formatter: longTextFormatter },
-                    { title: "医保局PDF", field: "nhsa_pdf_url", width: 100, formatter: linkFormatter },
-                    { title: "PPT摘要", field: "nhsa_ppt_url", width: 100, formatter: linkFormatter },
+                    {
+                        formatter: "rowSelection", titleFormatter: "rowSelection",
+                        titleFormatterParams: { rowRange: "active" },
+                        hozAlign: "center", headerSort: false, width: 40, frozen: true,
+                        cellClick: function(e, cell) { cell.getRow().toggleSelect(); }
+                    },
+                    { title: "通用名", field: "generic_name", width: 165, frozen: true },
+                    { title: "商品名", field: "brand_name", width: 115, frozen: true },
+                    { title: "厂家", field: "manufacturer", width: 200 },
+                    { title: "国产/进口", field: "origin_region", width: 100 },
+                    { title: "原研/改良/仿制", field: "origin_type", width: 140 },
+                    { title: "适应症简称", field: "indication_short", width: 145 },
+                    { title: "适应症分型", field: "indication_subtype", width: 195 },
+                    { title: "获批国家", field: "approval_country", width: 100 },
+                    { title: "药品上市时间", field: "china_approval_date", width: 190, formatter: approvalDateNoteFormatter },
+                    { title: "适应症全称", field: "indication_full", width: 290, formatter: indicationFullFormatter },
+                    { title: "适应症获批时间", field: "indication_approval_date", width: 160, formatter: approvalDateFormatter },
+                    { title: "药品进医保时间", field: "drug_insurance_date", width: 155 },
+                    { title: "适应症进医保时间", field: "insurance_status_text", width: 235, formatter: insuranceStatusFormatter },
+                    { title: "指南提及", field: "guideline_recommendation", width: 270, formatter: longTextFormatter },
+                    { title: "指南名称", field: "guideline_name", width: 270, formatter: longTextFormatter },
+                    { title: "医保局PDF", field: "nhsa_pdf_url", width: 105, formatter: linkFormatter },
+                    { title: "PPT摘要", field: "nhsa_ppt_url", width: 105, formatter: linkFormatter },
                     { title: "说明书", field: "manual_url", width: 90, formatter: linkFormatter },
-                    { title: "医保类别", field: "insurance_category", width: 100 },
-                    { title: "价格", field: "price_market", width: 220, formatter: priceFormatter },
-                    { title: "医保限制", field: "insurance_restriction", width: 250, formatter: longTextFormatter },
-                    { title: "剂型", field: "dosage_form", width: 100 },
-                    { title: "规格", field: "specification", width: 120 },
-                    { title: "用法用量", field: "dosage", width: 200, formatter: longTextFormatter },
-                    { title: "单次用量", field: "dosage_single", width: 100 },
-                    { title: "用药频次", field: "frequency", width: 100 },
-                    { title: "给药途径", field: "route", width: 100 },
-                    { title: "疗程", field: "duration", width: 120, formatter: longTextFormatter },
-                    { title: "入库时间", field: "updated_at", width: 160 },
+                    { title: "医保类别", field: "insurance_category", width: 105 },
+                    { title: "价格", field: "price_market", width: 240, formatter: priceFormatter },
+                    { title: "医保限制", field: "insurance_restriction", width: 285, formatter: longTextFormatter },
+                    { title: "剂型", field: "dosage_form", width: 110 },
+                    { title: "规格", field: "specification", width: 140 },
+                    { title: "用法用量", field: "dosage", width: 285, formatter: longTextFormatter },
+                    { title: "单次用量", field: "dosage_single", width: 110 },
+                    { title: "用药频次", field: "frequency", width: 110 },
+                    { title: "给药途径", field: "route", width: 110 },
+                    { title: "疗程", field: "duration", width: 145, formatter: longTextFormatter },
+                    { title: "入库时间", field: "updated_at", width: 170 },
                     { title: "状态", field: "status", width: 110, formatter: statusFormatter },
                     { title: "操作", field: "id", width: 200, formatter: opFormatter },
                 ];
@@ -598,8 +667,9 @@
                 const originRank = (value) => {
                     const v = String(value || "");
                     if (v === "原研") return 0;
-                    if (v === "仿制") return 1;
-                    return 2;
+                    if (v === "改良型新药") return 1;
+                    if (v === "仿制") return 2;
+                    return 3;
                 };
                 const countryRank = (country) => {
                     const c = String(country || "");
@@ -612,10 +682,14 @@
                     rows.sort((a, b) => {
                         const ai = queryIndexForRow(a), bi = queryIndexForRow(b);
                         if (ai !== bi) return ai - bi;
-                        const ao = originRank(a.origin_type), bo = originRank(b.origin_type);
-                        if (ao !== bo) return ao - bo;
                         const ag = groupForRow(a, ai), bg = groupForRow(b, bi);
                         if (ag !== bg) return ag.localeCompare(bg, "zh-Hans-CN");
+                        const ao = originRank(a.origin_type), bo = originRank(b.origin_type);
+                        if (ao !== bo) return ao - bo;
+                        const am = String(a.manufacturer || "\uffff"), bm = String(b.manufacturer || "\uffff");
+                        if (am !== bm) return am.localeCompare(bm, "zh-Hans-CN");
+                        const ab = String(a.brand_name || "\uffff"), bb = String(b.brand_name || "\uffff");
+                        if (ab !== bb) return ab.localeCompare(bb, "zh-Hans-CN");
                         if (indicationSortMode.value === "number") {
                             const ao2 = indicationOrder(a), bo2 = indicationOrder(b);
                             if (ao2 !== bo2) return ao2 - bo2;
@@ -625,10 +699,6 @@
                             const ao2 = indicationOrder(a), bo2 = indicationOrder(b);
                             if (ao2 !== bo2) return ao2 - bo2;
                         }
-                        const ab = String(a.brand_name || "\uffff"), bb = String(b.brand_name || "\uffff");
-                        if (ab !== bb) return ab.localeCompare(bb, "zh-Hans-CN");
-                        const am = String(a.manufacturer || "\uffff"), bm = String(b.manufacturer || "\uffff");
-                        if (am !== bm) return am.localeCompare(bm, "zh-Hans-CN");
                         const ac = countryRank(a.approval_country), bc = countryRank(b.approval_country);
                         if (ac !== bc) return ac - bc;
                         const an = String(a.generic_name || ""), bn = String(b.generic_name || "");
@@ -652,6 +722,7 @@
                 const fetchHistory = async (showInTable = false) => {
                     try {
                         const res = await fetch(`${API_BASE}/drugs`);
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
                         const data = await res.json();
                         libraryRows.value = data;
                         historyDrugs.value = [...new Set(data.map((d) => d.generic_name).filter(Boolean))];
@@ -659,6 +730,7 @@
                         // 页面首次进入时，直接展示全部已入库数据；查询时仍只展示本次批次
                         if (showInTable) {
                             tableData.value = data;
+                            sortTableData();
                             if (table) {
                                 table.setSort([]);
                                 table.setData(tableData.value).then(() => {
@@ -667,7 +739,10 @@
                                 });
                             }
                         }
-                    } catch (e) { console.error(e); }
+                    } catch (e) {
+                        console.error(e);
+                        showPersistentError(`读取药品库失败，请检查网络或后端服务：${e.message || e}`);
+                    }
                 };
 
                 // 导出文件名：第一个药品名 + 等药品信息 + 查询日期（YYYYMMDD）
@@ -700,7 +775,7 @@
                         applyFilters();
                     } catch (e) {
                         console.error(e);
-                        ElMessage.error(`导出失败: ${e.message}`);
+                        showPersistentError(`导出失败：${e.message || e}`);
                     }
                 };
 
@@ -755,7 +830,7 @@
 
                     eventSource.addEventListener("biz_error", (e) => {
                         const res = JSON.parse(e.data);
-                        ElMessage.error(`${res.drug}: ${res.error}`);
+                        showPersistentError(`查询「${res.drug}」失败：${res.error}`);
                         doneCount++; stats.value.failed++;
                         upsertProgress(res.drug, { status: "error", stage: res.error });
                         if (doneCount >= expectedCount) { loading.value = false; eventSource.close(); }
@@ -765,7 +840,7 @@
                         const res = JSON.parse(e.data);
                         doneCount++; stats.value.done = doneCount;
                         const rows = Array.isArray(res.data) ? res.data : [];
-                        // 仿制药被 5 家上限截断时，在结果上方提示「共 XX 家」
+                        // 仿制药被 3 家上限截断时，在结果上方提示「共 XX 家」
                         if (res.generics_truncated && Number(res.generics_total) > 0) {
                             genericsNotices.value = [
                                 ...genericsNotices.value.filter((n) => n.drug !== res.drug),
@@ -819,7 +894,7 @@
 
                     eventSource.onerror = () => {
                         if (eventSource && eventSource.readyState === EventSource.CLOSED) {
-                            ElMessage.error("连接已断开（后端重启/网络中断），请重新查询");
+                            showPersistentError("查询连接已断开（后端重启或网络中断），请确认服务恢复后重新查询。");
                             loading.value = false;
                         }
                     };
@@ -849,11 +924,11 @@
                             });
                             ElMessage.success(`药品 ${updated.generic_name} 已入库，入库时间已更新`);
                         } catch (e) {
-                            ElMessage.error(`入库失败: ${e.message}`);
+                            showPersistentError(`入库失败：${e.message || e}`);
                         }
                     } else if (action === "delete") {
                         if (String(rowData.status || "") === "APPROVED" && !isAdmin.value) {
-                            ElMessage.error("普通用户不能删除已入库数据");
+                            showPersistentError("普通用户不能删除已入库数据");
                             return;
                         }
                         try {
@@ -881,7 +956,7 @@
                             if (String(rowData.status || "") === "APPROVED") fetchHistory();
                             ElMessage.success("已删除");
                         } catch (e) {
-                            ElMessage.error(`删除失败: ${e.message}`);
+                            showPersistentError(`删除失败：${e.message || e}`);
                         }
                     }
                 };
@@ -906,7 +981,7 @@
                         drawerVisible.value = false;
                         ElMessage.success("保存成功，数据已入库！");
                     } catch (e) {
-                        ElMessage.error(`保存失败: ${e.message}`);
+                        showPersistentError(`保存失败：${e.message || e}`);
                     }
                 };
 
@@ -944,7 +1019,7 @@
                     try {
                         await approveRows(rows);
                     } catch (e) {
-                        ElMessage.error(`入库失败: ${e.message}`);
+                        showPersistentError(`入库失败：${e.message || e}`);
                     }
                 };
 
@@ -960,7 +1035,69 @@
                     try {
                         await approveRows(rows);
                     } catch (e) {
-                        ElMessage.error(`一键入库失败: ${e.message}`);
+                        showPersistentError(`一键入库失败：${e.message || e}`);
+                    }
+                };
+
+                const batchApprove = async () => {
+                    const selected = table ? table.getSelectedRows().map((row) => row.getData()) : [];
+                    if (!selected.length) { ElMessage.info("请先勾选要入库的行"); return; }
+                    const rows = selected.filter((row) => String(row.status || "") !== "APPROVED");
+                    if (!rows.length) { ElMessage.info("选中的行都已经入库"); return; }
+                    try {
+                        await ElMessageBox.confirm(
+                            `将选中的 ${rows.length} 条数据入库？`, "批量入库",
+                            { type: "warning", confirmButtonText: "入库", cancelButtonText: "取消" }
+                        );
+                    } catch { return; }
+                    try {
+                        await approveRows(rows);
+                    } catch (e) {
+                        showPersistentError(`批量入库失败：${e.message || e}`);
+                    }
+                };
+
+                const batchDelete = async () => {
+                    const selected = table ? table.getSelectedRows().map((row) => row.getData()) : [];
+                    if (!selected.length) { ElMessage.info("请先勾选要删除的行"); return; }
+                    const approved = selected.some((row) => String(row.status || "") === "APPROVED");
+                    if (approved && !isAdmin.value) {
+                        showPersistentError("普通用户不能删除已入库数据");
+                        return;
+                    }
+                    try {
+                        await ElMessageBox.confirm(
+                            `确定删除选中的 ${selected.length} 行吗？删除后不可恢复。`, "批量删除",
+                            { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" }
+                        );
+                    } catch { return; }
+                    try {
+                        const ids = selected
+                            .map((row) => row.id)
+                            .filter((id) => id !== undefined && id !== null && String(id) !== "")
+                            .map((id) => Number(id))
+                            .filter((id) => Number.isFinite(id));
+                        if (ids.length) {
+                            const res = await fetch(`${API_BASE}/drugs/delete-rows`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ ids })
+                            });
+                            if (!res.ok) throw new Error(await res.text());
+                        }
+                        const keys = new Set(selected.map((row) => rowKey(row)));
+                        tableData.value = tableData.value.filter((d) => !keys.has(rowKey(d)));
+                        sortTableData();
+                        if (table) {
+                            table.setData(tableData.value).then(() => {
+                                applyFilters();
+                                table.redraw();
+                            });
+                        }
+                        fetchHistory();
+                        ElMessage.success(`已删除 ${selected.length} 条`);
+                    } catch (e) {
+                        showPersistentError(`批量删除失败：${e.message || e}`);
                     }
                 };
 
@@ -1059,10 +1196,13 @@
                 onMounted(async () => {
                     if (!(await initAuth())) return;
                     table = new Tabulator("#tabulator-table", {
-                        height: "65vh", 
-                        layout: "fitColumns", 
-                        columns: columnDefs, 
-                        placeholder: "暂无数据", 
+                        height: "65vh",
+                        layout: "fitData",
+                        resizable: false,
+                        rowHeight: 108,
+                        selectableRows: true,
+                        columns: columnDefs,
+                        placeholder: "暂无数据",
                         tooltips: true
                     });
                     
@@ -1076,7 +1216,9 @@
                     globalSearch, onlyPending, onlyApproved, onlyRejected,
                     currentUser, isAdmin, logout,
                     handleSuggestSelect, handleAddFromInput, removeDrug, handleSearch, cancelQuery, exportData, statusLabel, progressStatusOf, approveAll, approveDrug,
+                    batchApprove, batchDelete,
                     drawerVisible, editForm, saveEdit, absoluteUrl,
+                    alertVisible, alertMessages, dismissPersistentAlert,
                     querySearch, applyFilters, onGlobalSearch, indicationSortMode, resortTable  
                 };
             },

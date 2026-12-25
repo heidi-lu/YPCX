@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>YPCX 药品建档流程图</title>
+<style>html,body{margin:0;padding:0;background:#f8fafc;overflow:hidden}svg{display:block}</style></head>
+<body><svg xmlns="http://www.w3.org/2000/svg" width="1500" height="2700" viewBox="0 0 1500 2700">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+</marker>
+</defs>
+<rect x="0" y="0" width="1500" height="2700" fill="#f8fafc"/>
+<text x="750" y="62" font-size="40" fill="#0f172a" font-weight="700" text-anchor="middle">YPCX 药品建档流程图</text>
+<text x="750" y="98" font-size="18" fill="#64748b" font-weight="400" text-anchor="middle">2026-12-15 新版流程 · 从上到下阅读 · 入口 → 建档 → 归一 → 匹配 → 说明书 → 入库</text>
+<circle cx="88" cy="58" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="88" y="64.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">!</text>
+<text x="116" y="64" font-size="17" fill="#9a3412" font-weight="600" text-anchor="start">橙色编号 = 建议精进点（详见文字说明）</text>
+<text x="1412" y="64" font-size="16" fill="#64748b" font-weight="400" text-anchor="end">流程依据：用户 2026-12-15 描述</text>
+<rect x="600" y="140" width="300" height="54" rx="27" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="1.6" opacity="1"/>
+<text x="750" y="174" font-size="21" fill="#ffffff" font-weight="700" text-anchor="middle">开始：输入药名（支持批量）</text>
+<line x1="750" y1="194" x2="750" y2="218" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="460" y="220" width="580" height="86" rx="14" fill="#ffffff" stroke="#94a3b8" stroke-width="1.6" opacity="1"/>
+<text x="750" y="252" font-size="24" fill="#1f2937" font-weight="700" text-anchor="middle">清洗（去特殊符号）</text>
+<text x="750" y="283" font-size="16.5" fill="#475569" font-weight="400" text-anchor="middle">只做编码层处理：保留汉字 / 字母 / 数字 / 括号 / · / - / % / α-ω</text>
+<circle cx="1020" cy="232" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1020" y="238.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">1</text>
+<line x1="750" y1="306" x2="750" y2="343" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="240" y="345" width="1020" height="555" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.6" opacity="1"/>
+<path d="M 256 345 L 1244 345 Q 1260 345 1260 361 L 1260 401 L 240 401 L 240 361 Q 240 345 256 345 Z" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.6"/>
+<text x="270" y="381" font-size="24" fill="#0f172a" font-weight="700" text-anchor="start">第 1 步 · NMPA 数据查询</text>
+<text x="1232" y="381" font-size="16" fill="#334155" font-weight="400" text-anchor="end">境外生产药品 + 境内生产药品 都查</text>
+<rect x="280" y="420" width="450" height="76" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6" opacity="1"/>
+<text x="505" y="451" font-size="20" fill="#1f2937" font-weight="700" text-anchor="middle">境外生产药品（lookup）</text>
+<text x="505" y="479" font-size="17" fill="#475569" font-weight="400" text-anchor="middle">→ 进口 · 原研</text>
+<rect x="770" y="420" width="450" height="76" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6" opacity="1"/>
+<text x="995" y="451" font-size="20" fill="#1f2937" font-weight="700" text-anchor="middle">境内生产药品（list_domestic）</text>
+<text x="995" y="479" font-size="17" fill="#475569" font-weight="400" text-anchor="middle">按生产单位去重 · 最多 5 家</text>
+<circle cx="1205" cy="432" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1205" y="438.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">3</text>
+<line x1="505" y1="496" x2="505" y2="520" stroke="#64748b" stroke-width="2.4"/>
+<line x1="995" y1="496" x2="995" y2="520" stroke="#64748b" stroke-width="2.4"/>
+<line x1="505" y1="520" x2="995" y2="520" stroke="#64748b" stroke-width="2.4"/>
+<line x1="750" y1="520" x2="750" y2="553" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="340" y="555" width="820" height="66" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6" opacity="1"/>
+<text x="750" y="594" font-size="20" fill="#1f2937" font-weight="600" text-anchor="middle">得到：通用名 · 商品名 · 厂家 · 剂型 · 规格 · 国产 / 进口</text>
+<line x1="750" y1="621" x2="750" y2="648" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="340" y="650" width="820" height="58" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2" opacity="1"/>
+<text x="750" y="686" font-size="21" fill="#1d4ed8" font-weight="700" text-anchor="middle">去重键：通用名 + 商品名 + 厂家</text>
+<circle cx="1146" cy="662" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1146" y="668.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">2</text>
+<line x1="750" y1="708" x2="750" y2="735" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="340" y="737" width="820" height="86" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6" opacity="1"/>
+<text x="365" y="767" font-size="19" fill="#1f2937" font-weight="700" text-anchor="start">建档规则</text>
+<text x="365" y="799" font-size="19" fill="#1f2937" font-weight="400" text-anchor="start">通用名必须 · 厂家必须　｜　商品名有就写，没有就不写</text>
+<circle cx="1146" cy="749" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1146" y="755.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">11</text>
+<line x1="750" y1="900" x2="750" y2="938" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="240" y="940" width="1020" height="840" rx="14" fill="#ffffff" stroke="#86efac" stroke-width="1.6" opacity="1"/>
+<path d="M 256 940 L 1244 940 Q 1260 940 1260 956 L 1260 996 L 240 996 L 240 956 Q 240 940 256 940 Z" fill="#d1fae5" stroke="#86efac" stroke-width="1.6"/>
+<text x="270" y="976" font-size="24" fill="#0f172a" font-weight="700" text-anchor="start">第 2 步 · 通用名去重 → 逐个查医保局申报材料（PDF / PPT）</text>
+<rect x="430" y="1012" width="640" height="56" rx="14" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.6" opacity="1"/>
+<text x="750" y="1047" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">把查回的通用名去重 → 逐个通用名查医保局申报材料</text>
+<circle cx="1058" cy="1024" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1058" y="1030.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">4</text>
+<line x1="750" y1="1068" x2="750" y2="1094" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<polygon points="630,1140 750,1096 870,1140 750,1184" fill="#ffffff" stroke="#64748b" stroke-width="1.8"/>
+<text x="750" y="1147" font-size="20" fill="#1f2937" font-weight="700" text-anchor="middle">能查到？</text>
+<line x1="630" y1="1140" x2="495" y2="1140" stroke="#64748b" stroke-width="2.4"/>
+<line x1="495" y1="1140" x2="495" y2="1228" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<text x="563" y="1128" font-size="17" fill="#15803d" font-weight="700" text-anchor="middle">能查到</text>
+<rect x="270" y="1230" width="450" height="50" rx="14" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6" opacity="1"/>
+<text x="495" y="1263" font-size="21" fill="#14532d" font-weight="700" text-anchor="middle">解析补充</text>
+<rect x="270" y="1280" width="450" height="330" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6" opacity="1"/>
+<text x="495" y="1320" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">商品名</text>
+<text x="495" y="1360" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">药品上市时间</text>
+<text x="495" y="1400" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">适应症</text>
+<text x="495" y="1440" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">用法用量</text>
+<text x="495" y="1480" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">指南</text>
+<text x="495" y="1520" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">医保限制</text>
+<text x="495" y="1560" font-size="20" fill="#1f2937" font-weight="400" text-anchor="middle">原研 / 仿制</text>
+<text x="495" y="1592" font-size="16" fill="#166534" font-weight="400" text-anchor="middle">（按注册分类 + 厂家判断）</text>
+<circle cx="690" cy="1242" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="690" y="1248.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">11</text>
+<line x1="870" y1="1140" x2="990" y2="1140" stroke="#64748b" stroke-width="2.4"/>
+<line x1="990" y1="1140" x2="990" y2="1228" stroke="#d97706" stroke-width="2.4" marker-end="url(#arrow)"/>
+<text x="925" y="1128" font-size="17" fill="#b45309" font-weight="700" text-anchor="middle">查不到</text>
+<rect x="760" y="1230" width="460" height="50" rx="14" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1263" font-size="21" fill="#78350f" font-weight="700" text-anchor="middle">逐级兜底（按顺序）</text>
+<circle cx="1205" cy="1242" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1205" y="1248.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">5</text>
+<rect x="760" y="1290" width="460" height="64" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1328" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">1. 中国上市药品目录集</text>
+<text x="990" y="1348" font-size="14.5" fill="#92400e" font-weight="400" text-anchor="middle">参比制剂 = 是 · 批准日期</text>
+<rect x="760" y="1368" width="460" height="64" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1406" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">2. 丁香园用药助手</text>
+<rect x="760" y="1446" width="460" height="64" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1484" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">3. 百度百科</text>
+<rect x="760" y="1524" width="460" height="64" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1562" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">4. 39 药品通</text>
+<rect x="760" y="1602" width="460" height="64" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1"/>
+<text x="990" y="1640" font-size="19" fill="#1f2937" font-weight="600" text-anchor="middle">5. 网搜摘要</text>
+<rect x="760" y="1680" width="460" height="64" rx="14" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6" opacity="1" stroke-dasharray="7 5"/>
+<text x="990" y="1718" font-size="19" fill="#b91c1c" font-weight="700" text-anchor="middle">6. 仍查不到 → 留空 + 备注</text>
+<circle cx="1205" cy="1692" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1205" y="1698.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">6</text>
+<line x1="495" y1="1610" x2="495" y2="1820" stroke="#64748b" stroke-width="2.4"/>
+<line x1="990" y1="1744" x2="990" y2="1820" stroke="#64748b" stroke-width="2.4"/>
+<line x1="495" y1="1820" x2="990" y2="1820" stroke="#64748b" stroke-width="2.4"/>
+<line x1="750" y1="1820" x2="750" y2="1886" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="380" y="1890" width="740" height="94" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.6" opacity="1"/>
+<text x="750" y="1928" font-size="23" fill="#1f2937" font-weight="700" text-anchor="middle">第 3 步 · think 模型归一</text>
+<text x="750" y="1962" font-size="19" fill="#334155" font-weight="400" text-anchor="middle">简称 = 大类　·　分型 = 具体病名</text>
+<circle cx="1108" cy="1902" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1108" y="1908.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">7</text>
+<line x1="750" y1="1984" x2="750" y2="2016" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="380" y="2020" width="740" height="94" rx="14" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.6" opacity="1"/>
+<text x="750" y="2058" font-size="23" fill="#1f2937" font-weight="700" text-anchor="middle">第 4 步 · 医保字典匹配</text>
+<text x="750" y="2092" font-size="19" fill="#334155" font-weight="400" text-anchor="middle">只输出 insurance_status_text</text>
+<circle cx="1108" cy="2032" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1108" y="2038.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">8</text>
+<line x1="750" y1="2114" x2="750" y2="2146" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="380" y="2150" width="740" height="94" rx="14" fill="#f0fdf4" stroke="#34d399" stroke-width="1.6" opacity="1"/>
+<text x="750" y="2188" font-size="23" fill="#1f2937" font-weight="700" text-anchor="middle">第 5 步 · 说明书链接</text>
+<text x="750" y="2222" font-size="19" fill="#334155" font-weight="400" text-anchor="middle">CDE 优先 → 39 药品通　（要求厂家一致）</text>
+<circle cx="1108" cy="2162" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1108" y="2168.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">9</text>
+<line x1="750" y1="2244" x2="750" y2="2276" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="380" y="2280" width="740" height="94" rx="14" fill="#faf5ff" stroke="#a78bfa" stroke-width="1.6" opacity="1"/>
+<text x="750" y="2318" font-size="23" fill="#1f2937" font-weight="700" text-anchor="middle">第 6 步 · 入库 DRAFT（待审核）</text>
+<text x="750" y="2352" font-size="19" fill="#334155" font-weight="400" text-anchor="middle">查询结果先以 DRAFT 保存</text>
+<circle cx="1108" cy="2292" r="17" fill="#f97316" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1108" y="2298.5" font-size="17" fill="#ffffff" font-weight="700" text-anchor="middle">10</text>
+<line x1="750" y1="2374" x2="750" y2="2408" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
+<rect x="540" y="2410" width="420" height="60" rx="14" fill="#ffffff" stroke="#64748b" stroke-width="1.6" opacity="1"/>
+<text x="750" y="2448" font-size="22" fill="#1f2937" font-weight="700" text-anchor="middle">人工点「入库」？</text>
+<line x1="540" y1="2440" x2="470" y2="2440" stroke="#64748b" stroke-width="2.4"/>
+<line x1="470" y1="2440" x2="470" y2="2508" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arrow)"/>
+<text x="515" y="2428" font-size="17" fill="#15803d" font-weight="700" text-anchor="middle">是</text>
+<line x1="960" y1="2440" x2="1030" y2="2440" stroke="#64748b" stroke-width="2.4"/>
+<line x1="1030" y1="2440" x2="1030" y2="2508" stroke="#d97706" stroke-width="2.4" marker-end="url(#arrow)"/>
+<text x="985" y="2428" font-size="17" fill="#b45309" font-weight="700" text-anchor="middle">否</text>
+<rect x="260" y="2512" width="420" height="74" rx="14" fill="#ecfdf5" stroke="#10b981" stroke-width="2" opacity="1"/>
+<text x="470" y="2557" font-size="22" fill="#065f46" font-weight="700" text-anchor="middle">APPROVED（已入库）</text>
+<rect x="820" y="2512" width="420" height="74" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" opacity="1" stroke-dasharray="7 5"/>
+<text x="1030" y="2542" font-size="20" fill="#92400e" font-weight="700" text-anchor="middle">未入库草稿</text>
+<text x="1030" y="2570" font-size="17" fill="#92400e" font-weight="400" text-anchor="middle">重启后端 / 下次查询前清空</text>
+<text x="750" y="2650" font-size="16.5" fill="#64748b" font-weight="400" text-anchor="middle">本图按 2026-12-15 描述的新流程绘制 · 橙色编号 1–11 为建议精进点，详见文字说明</text>
+</svg></body></html>

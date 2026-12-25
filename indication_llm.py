@@ -45,6 +45,7 @@ PROMPT_HEAD = """你是药品适应症归一化器。不要使用任何病名别
 6. 如果原文里出现了比大类更具体的病名，subtype 必须用那个具体病名，不能把 subtype 填成大类。例如原文是“结外NK/T细胞淋巴瘤”，不能输出“淋巴瘤 / 淋巴瘤”，必须输出“淋巴瘤 / 结外NK/T细胞淋巴瘤”。
 6.1 血液肿瘤也按同样规则：慢性淋巴细胞白血病 → 白血病 / 慢性淋巴细胞白血病；小淋巴细胞淋巴瘤 → 淋巴瘤 / 小淋巴细胞淋巴瘤；华氏巨球蛋白血症 → 巨球蛋白血症 / 华氏巨球蛋白血症；多发性骨髓瘤 → 骨髓瘤 / 多发性骨髓瘤。
 7. 每个字段必须有原文依据；不要编造。找不到就留空字符串。
+7.1 HIV感染/人类免疫缺陷病毒感染不等同于艾滋病（AIDS）；原文没有艾滋病时，short/subtype 不得写成艾滋病。
 8. 只输出 JSON：{{"items":[{{"id":97,"disease":"","has_subtypes":false,"subtype_full":"","short":"","subtype":"","evidence":""}}]}}
 
 输入：
@@ -63,6 +64,15 @@ class Normalized:
 
 
 _PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
+_AIDS_TERM_RE = re.compile(r"艾滋病|AIDS|获得性免疫缺陷综合征", re.I)
+
+
+def _fix_hiv_label(label: str, full: str) -> str:
+    """HIV 感染不是艾滋病；原文没有艾滋病依据时，纠正模型/上游的泛化标签。"""
+    text = str(label or "")
+    if _AIDS_TERM_RE.search(text) and not _AIDS_TERM_RE.search(str(full or "")):
+        return "HIV感染"
+    return text
 
 
 def _norm(text: str) -> str:
@@ -144,6 +154,8 @@ def normalize(rows: list[dict], model: str = "qwen3.8-flash", thinking: bool = T
         short = str(item.get("short") or "").strip()
         subtype = str(item.get("subtype") or "").strip()
         has_subtypes = bool(item.get("has_subtypes"))
+        short = _fix_hiv_label(short, full)
+        subtype = _fix_hiv_label(subtype, full)
         # 模型偶尔把 short/subtype 写反（简称给了整句、分型给了大类）：纠正回来
         if subtype and short and len(short) > len(subtype) and _norm(subtype) in _norm(full):
             short, subtype = subtype, short

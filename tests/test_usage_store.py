@@ -70,3 +70,54 @@ def test_record_and_summary(memory_db):
     assert summary["totals"]["llm_cny"] > 0
     assert summary["by_drug"][0]["drug"] == "测试药"
     assert usage_store.recent_usage(limit=5)["llm"][0]["stage"] == "extract"
+
+
+def test_scene_is_recorded_for_disease_and_drug(memory_db):
+    from models import SearchUsage
+
+    token = usage_store.set_scene("disease")
+    try:
+        usage_store.record_search(
+            query="哮喘 诊疗指南 临床表现 诊断 治疗 用药",
+            provider="deepseek", result_count=3,
+        )
+    finally:
+        usage_store.reset_scene(token)
+    usage_store.record_search(query="测试药 获批", provider="deepseek", result_count=3, drug="测试药")
+    usage_store.record_llm(
+        stage="disease_search", provider="deepseek", model="deepseek-chat",
+        prompt_tokens=1000, completion_tokens=100, drug="",
+    )
+    with usage_store.SessionLocal() as session:
+        rows = session.query(SearchUsage).order_by(SearchUsage.id).all()
+        assert [(row.scene, row.drug) for row in rows] == [("disease", ""), ("drug", "测试药")]
+
+
+def test_daily_stats_split_drug_and_disease_queries_and_average_cost(memory_db):
+    from datetime import timedelta
+    from auth_routes import _bounds, _summarize
+    from models import AuditLog, LlmUsage, SearchUsage
+
+    day = datetime.now().date()
+    now = datetime.combine(day, datetime.min.time()) + timedelta(hours=12)
+    start, end = _bounds(day)
+    with usage_store.SessionLocal() as session:
+        session.add_all([
+            AuditLog(action="query", drug_name="测试药", created_at=now, status="ok"),
+            LlmUsage(drug="测试药", scene="drug", stage="extract", cost_cny=0.02, status="ok", created_at=now),
+            LlmUsage(drug="", scene="disease", stage="disease_search", cost_cny=0.03, status="ok", created_at=now),
+            SearchUsage(drug="测试药", scene="drug", query="测试药 获批", cost_cny=0.01, status="ok", created_at=now),
+            # 旧数据没有 scene/drug：按原来的疾病检索查询特征归到疾病。
+            SearchUsage(drug="", scene="", query="哮喘 诊疗指南 临床表现 诊断 治疗 用药", cost_cny=0.02, status="ok", created_at=now),
+            # 旧药品搜索没有药名标记，仍应按药品费用统计。
+            SearchUsage(drug="", scene="", query="韦瑞德 商品名 通用名 成分 说明书", cost_cny=0.01, status="ok", created_at=now),
+        ])
+        session.commit()
+        summary = _summarize(session, start, end)
+    assert summary["queries"] == summary["drug_queries"] == 1
+    assert summary["disease_queries"] == 1
+    assert summary["cost_cny"] == pytest.approx(0.09)
+    assert summary["drug_cost_cny"] == pytest.approx(0.04)
+    assert summary["disease_cost_cny"] == pytest.approx(0.05)
+    assert summary["avg_drug_cost_cny"] == pytest.approx(0.04)
+    assert summary["avg_disease_cost_cny"] == pytest.approx(0.05)

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Text, DateTime, Boolean, JSON
+from sqlalchemy import Column, Integer, String, Float, Text, DateTime, Boolean, JSON, Index
 from sqlalchemy.orm import declarative_base
 from datetime import datetime
 
@@ -64,6 +64,87 @@ class Drug(Base):
     # 入库时间：只在“入库”那一刻写；后续补全/重查补字段不刷新
     updated_at = Column(DateTime, default=datetime.now)
 
+
+class Disease(Base):
+    """疾病信息。字段名按业务最终表头保留中文，代码里用英文属性名访问。"""
+    __tablename__ = "diseases"
+
+    disease_id = Column("疾病ID", String(64), primary_key=True)
+    disease_code = Column("疾病编码", String(100), unique=True, nullable=True)
+    icd11_code = Column("ICD-11编码", String(100), default="")
+    disease_name = Column("疾病名称", String(300), nullable=False, default="")
+    aliases = Column("疾病别名", Text, default="")
+    abbreviation = Column("英文缩写", String(200), default="")
+    category = Column("疾病大类", String(200), default="")
+    summary = Column("疾病简介", Text, default="")
+    drug_pdf_disease_info_1 = Column("药品申报信息中提及疾病信息1", Text, default="")
+    drug_pdf_disease_info_2 = Column("药品申报信息中提及疾病信息2", Text, default="")
+    drug_pdf_disease_info_3 = Column("药品申报信息中提及疾病信息3", Text, default="")
+    stages = Column("疾病分期", Text, default="")
+    subtypes = Column("疾病分型", Text, default="")
+    subtype_proportions = Column("分型占比", Text, default="")
+    symptoms = Column("疾病症状", Text, default="")
+    departments = Column("主要接诊科室", Text, default="")
+    comorbidities = Column("常见合并症", Text, default="")
+    diagnosis = Column("疾病确诊方式", Text, default="")
+    diagnostic_equipment = Column("确诊所需设备/检查", Text, default="")
+    visit_reasons = Column("患者分层就诊原因", Text, default="")
+    visit_reason_source = Column("患者分层就诊原因来源", Text, default="")
+    preferred_hospital_types = Column("优先就诊医院类型", Text, default="")
+    has_special_institution = Column("是否存在特定机构开展", Integer, nullable=True)
+    special_institution_note = Column("特定机构说明/备注", Text, default="")
+    high_risk_population = Column("高发人群/年龄", Text, default="")
+    high_risk_regions = Column("高发地区/省份", Text, default="")
+    high_risk_seasons = Column("高发季节", String(300), default="")
+    treatment_methods = Column("主要治疗方式", Text, default="")
+    treatment_plan = Column("治疗方案", Text, default="")
+    treatment_drugs = Column("治疗药品名称", Text, default="")
+    treatment_surgeries = Column("治疗手术名称", Text, default="")
+    treatment_duration = Column("治疗周期", String(500), default="")
+    visit_frequency = Column("就诊频率", String(300), default="")
+    prevention_followup = Column("预防/随访", Text, default="")
+    prevalence = Column("患病率", String(200), default="")
+    annual_incidence = Column("年发病率", String(200), default="")
+    stat_year = Column("统计年份", String(100), default="")
+    stat_scope = Column("统计口径/地区", String(300), default="")
+    national_cases = Column("全国发病人数", Integer, nullable=True)
+    national_patients = Column("全国患病人数", Integer, nullable=True)
+    national_surgeries = Column("全国手术量", Integer, nullable=True)
+    national_hospitalizations = Column("全国住院人数", Integer, nullable=True)
+    national_visit_rate = Column("全国就诊率", String(200), default="")
+    diagnosis_rate = Column("诊断率", String(200), default="")
+    estimated_annual_visit_patients = Column("预估全国年就诊患者量", Integer, nullable=True)
+    patient_volume_unit = Column("患者量单位（人/万）", String(50), default="")
+    source_name = Column("来源名称", String(300), default="")
+    source_url = Column("来源URL", Text, default="")
+    review_status = Column("审核状态", String(30), default="待审核")
+    updated_time = Column("更新时间", DateTime, default=datetime.now)
+    note = Column("备注", Text, default="")
+
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(100), default="")
+    updated_by = Column(String(100), default="")
+
+    __table_args__ = (
+        Index("ix_diseases_name", "疾病名称"),
+        Index("ix_diseases_category", "疾病大类"),
+        Index("ix_diseases_review_status", "审核状态"),
+        Index("ix_diseases_icd11", "ICD-11编码"),
+    )
+
+
+class DiseaseDisplaySnapshot(Base):
+    """疾病检索结果的展示快照（不属于 48 个业务字段）。"""
+    __tablename__ = "disease_display_snapshots"
+
+    disease_id = Column(String(64), primary_key=True)
+    snapshot_json = Column(Text, nullable=False, default="{}")
+    # 只有点击“更新”重新检索并覆盖资料时才写；初次保存为空
+    refreshed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now)
+
+
 class LlmUsage(Base):
     """每次 LLM 调用一条（含失败尝试），用于成本核算与回归复盘。"""
     __tablename__ = "llm_usage"
@@ -71,6 +152,7 @@ class LlmUsage(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     created_at = Column(DateTime, default=datetime.now, index=True)
     drug = Column(String(200), default="", index=True)
+    scene = Column(String(20), default="", index=True)
     stage = Column(String(50), default="", index=True)
     provider = Column(String(50), default="")
     model = Column(String(100), default="", index=True)
@@ -94,6 +176,7 @@ class SearchUsage(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     created_at = Column(DateTime, default=datetime.now, index=True)
     drug = Column(String(200), default="", index=True)
+    scene = Column(String(20), default="", index=True)
     query = Column(Text, default="")
     provider = Column(String(50), default="")
     result_count = Column(Integer, default=0)

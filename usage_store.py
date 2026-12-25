@@ -21,6 +21,7 @@ from models import Base, LlmUsage, SearchUsage
 logger = logging.getLogger(__name__)
 
 _drug_ctx: ContextVar[str] = ContextVar("usage_drug", default="")
+_scene_ctx: ContextVar[str] = ContextVar("usage_scene", default="")
 _tables_ready = False
 _ensure_lock = threading.Lock()
 _warned_prices: set[tuple[str, str]] = set()
@@ -41,6 +42,22 @@ def reset_drug(token) -> None:
 
 def current_drug() -> str:
     return _drug_ctx.get()
+
+
+def set_scene(name: str):
+    """在当前执行上下文里标记业务场景（drug / disease）。"""
+    return _scene_ctx.set(str(name or ""))
+
+
+def reset_scene(token) -> None:
+    try:
+        _scene_ctx.reset(token)
+    except (ValueError, LookupError):
+        pass
+
+
+def current_scene() -> str:
+    return _scene_ctx.get()
 
 
 def _ensure_tables() -> None:
@@ -141,9 +158,12 @@ def record_llm(
     try:
         cost = estimate_cost(provider, model, prompt_tokens, completion_tokens, cached_tokens)
         _ensure_tables()
+        drug_name = drug or current_drug()
+        scene = current_scene() or ("disease" if stage == "disease_search" else ("drug" if drug_name else ""))
         with SessionLocal() as session:
             session.add(LlmUsage(
-                drug=drug or current_drug(),
+                drug=drug_name,
+                scene=scene,
                 stage=stage,
                 provider=provider,
                 model=model,
@@ -180,9 +200,12 @@ def record_search(
         unit = float(SEARCH_PRICES.get(provider, 0.0))
         cost = unit if status == "ok" and result_count > 0 else 0.0
         _ensure_tables()
+        drug_name = drug or current_drug()
+        scene = current_scene() or ("drug" if drug_name else "")
         with SessionLocal() as session:
             session.add(SearchUsage(
-                drug=drug or current_drug(),
+                drug=drug_name,
+                scene=scene,
                 query=str(query or "")[:8000],
                 provider=provider,
                 result_count=int(result_count or 0),
@@ -256,7 +279,7 @@ def recent_usage(limit: int = 50) -> dict:
     return {
         "llm": [
             _row(row, (
-                "id", "created_at", "drug", "stage", "provider", "model", "thinking", "attempt",
+                "id", "created_at", "drug", "scene", "stage", "provider", "model", "thinking", "attempt",
                 "prompt_tokens", "completion_tokens", "reasoning_tokens", "cached_tokens",
                 "latency_ms", "cost_cny", "status", "error", "snapshot_key",
             ))
@@ -264,7 +287,7 @@ def recent_usage(limit: int = 50) -> dict:
         ],
         "search": [
             _row(row, (
-                "id", "created_at", "drug", "query", "provider", "result_count",
+                "id", "created_at", "drug", "scene", "query", "provider", "result_count",
                 "latency_ms", "cost_cny", "status", "snapshot_key",
             ))
             for row in search_rows

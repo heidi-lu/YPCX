@@ -735,6 +735,29 @@ def test_country_dedupe_merges_alias_and_drops_web_duplicate():
     assert len(main._country_dedupe_rows([official, phantom])) == 1
 
 
+def test_web_full_text_duplicates_keep_latest_date():
+    base = {
+        "generic_name": "美泊利珠单抗注射液",
+        "brand_name": "新可来",
+        "manufacturer": "葛兰素史克",
+        "origin_type": "原研",
+        "approval_country": "中国",
+        "indication_short": "嗜酸性粒细胞增多综合征",
+        "indication_subtype": "高嗜酸性粒细胞增多综合征",
+    }
+    rows = [
+        {**base,
+         "indication_full": "用于成人和12岁及以上青少年无明确的非血液学继发性病因的高嗜酸性粒细胞增多综合征(HES)的治疗。",
+         "indication_approval_date": "2026-06"},
+        {**base,
+         "indication_full": "成人和12岁及以上青少年无明确的非血液学继发性病因的高嗜酸性粒细胞增多综合征(HES)的治疗",
+         "indication_approval_date": "2025-12"},
+    ]
+    result = main._drop_web_full_text_duplicates(rows)
+    assert len(result) == 1
+    assert result[0]["indication_approval_date"] == "2026-06"
+
+
 def test_inherit_guidelines_filters_by_disease_and_line():
     from agent import _inherit_pdf_indication_fields
 
@@ -792,6 +815,101 @@ def test_disease_mentioned_expands_common_abbreviations():
     assert not _disease_mentioned("特应性皮炎", "慢性阻塞性肺疾病")
     assert _disease_mentioned("CSCO NSCLC 指南", "非小细胞肺癌")
     assert not _disease_mentioned("非小细胞肺癌", "小细胞肺癌")
+
+
+def test_pdf_indication_section_stops_before_insurance_range():
+    import pymupdf
+    from agent import _pdf_indication_section
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "说明书全部适应症/功能主治",
+        "1、用于成人和12岁及以上青少年重度嗜酸粒细胞性哮喘(SEA)的维持治疗。"
+        "2、用于成人嗜酸性肉芽肿性多血管炎（EGPA）。",
+        "现行医保目录的医保支付范围",
+        "限：1.成人和12岁及以上青少年重度嗜酸粒细胞性哮喘(SEA)的维持治疗；"
+        "2.成人嗜酸性肉芽肿性多血管炎(EGPA)。",
+    ]
+    for i, line in enumerate(lines):
+        page.insert_text((72, 72 + i * 18), line, fontname="china-s", fontsize=9)
+
+    section = _pdf_indication_section(doc.tobytes())
+    assert "重度嗜酸粒细胞性哮喘" in section
+    assert "嗜酸性肉芽肿性多血管炎" in section
+    assert "现行医保目录" not in section
+
+
+def test_initial_indication_date_falls_back_to_latest_official_date():
+    import pymupdf
+    from agent import _initial_indication_date_from_pdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i, line in enumerate([
+        "说明书全部适应症/功能主治",
+        "1、用于成人和12岁及以上青少年重度嗜酸粒细胞性哮喘(SEA)的维持治疗。"
+        "2、用于成人嗜酸性肉芽肿性多血管炎（EGPA）。",
+        "现行医保目录的医保支付范围",
+    ]):
+        page.insert_text((72, 72 + i * 18), line, fontname="china-s", fontsize=9)
+
+    section, date = _initial_indication_date_from_pdf(doc.tobytes(), "2021-11")
+    assert "EGPA" in section
+    assert date == "2021-11"
+
+
+def test_indication_date_match_expands_abbreviation_when_dicts_off(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent, "INDICATION_DICTS", False)
+    assert agent._disease_mentioned_for_date(
+        "用于未充分控制的以血嗜酸性粒细胞升高为特征的慢性阻塞性肺疾病（COPD）成人患者",
+        "慢阻肺",
+    )
+    assert not agent._disease_mentioned_for_date("用于成人重度哮喘的维持治疗", "慢阻肺")
+
+
+def test_indication_date_match_uses_full_text_not_background_name():
+    import agent
+
+    copd = {
+        "indication_short": "慢阻肺",
+        "indication_full": (
+            "用于未充分控制的以血嗜酸性粒细胞升高为特征的"
+            "慢性阻塞性肺疾病(COPD)成人患者的维持治疗"
+        ),
+    }
+    noise = (
+        "按照指南与共识，本品仅用于三联吸入疗法后仍控制不佳（仍有急性加重）且"
+        "血嗜酸性粒细胞（EOS）≥150个/μL的COPD，此类危重患者非常有限，"
+        "剔除合并哮喘（已在报销范围内），单纯COPD患者占比67%。"
+    )
+    assert not agent._indication_text_matches_date(noise, copd)
+    assert agent._indication_text_matches_date(
+        "用于未充分控制的以血嗜酸性粒细胞升高为特征的慢性阻塞性肺疾病（COPD）"
+        "成人患者的维持治疗是，已获得注册批件",
+        copd,
+    )
+    egpa = {"indication_full": "4.用于成人嗜酸性肉芽肿性多血管炎(EGPA)。"}
+    assert agent._indication_text_matches_date(
+        "1、用于成人和12岁及以上青少年重度嗜酸粒细胞性哮喘(SEA)的维持治疗。"
+        "2、用于成人嗜酸性肉芽肿性多血管炎（EGPA）。",
+        egpa,
+    )
+
+
+def test_egpa_unrestricted_insurance_needs_initial_date():
+    nhi = {
+        "restriction_timeline": {
+            "2023": "无限制",
+            "2024": "无限制",
+            "2025": "限：1.成人嗜酸性肉芽肿性多血管炎(EGPA)。",
+        }
+    }
+    full = "4.用于成人嗜酸性肉芽肿性多血管炎(EGPA)。"
+    assert main._insurance_result(nhi, full, "血管炎", "2021-11") == "2023年进入"
+    assert main._insurance_result(nhi, full, "血管炎", "") == "2025年进入"
 
 
 def test_collect_ppt_text_reads_tables():
@@ -858,6 +976,51 @@ def test_attach_ppt_guidelines_matches_by_disease():
     ]
     _attach_ppt_guidelines(ppt_guidelines, indications)
     assert [g["name"] for g in indications[0]["guidelines"]] == ["CSCO宫颈癌诊疗指南（2024）"]
+
+
+def test_extract_ppt_guidelines_multiline_slide_only_stays_on_page():
+    import skill_vision_parser as svp
+
+    text = "\n".join([
+        "权威指南推荐",
+        "1.参考文献脚注 2025年指南",
+        "儿童重度嗜酸粒细胞性哮喘（SEA）",
+        "儿童支气管哮喘诊断与防治指南",
+        "（2025）1",
+        "2026全球哮喘防治倡议（GINA）指南2",
+        "嗜酸性肉芽肿性多血管炎（EGPA）",
+        "《嗜酸性肉芽肿性多血管炎诊治",
+        "多学科专家共识（2025年版）》3",
+        "2025年英国风湿病学会（BSR）：",
+        "ANCA相关性血管炎的管理4*",
+        "",
+        "公共健康影响：其他页面不能当作指南",
+    ])
+    guides = svp._extract_ppt_guidelines_slide(text)
+    assert [(g["indication_short"], g["name"]) for g in guides] == [
+        ("儿童重度嗜酸粒细胞性哮喘（SEA）", "儿童支气管哮喘诊断与防治指南（2025）"),
+        ("儿童重度嗜酸粒细胞性哮喘（SEA）", "2026全球哮喘防治倡议（GINA）指南"),
+        ("嗜酸性肉芽肿性多血管炎（EGPA）", "嗜酸性肉芽肿性多血管炎诊治多学科专家共识（2025年版）"),
+        ("嗜酸性肉芽肿性多血管炎（EGPA）", "2025年英国风湿病学会（BSR）：ANCA相关性血管炎的管理"),
+    ]
+
+
+def test_attach_ppt_guidelines_does_not_cross_egpa_to_hes():
+    from agent import _attach_ppt_guidelines
+
+    indications = [
+        {"indication_short": "高嗜酸性粒细胞增多综合征", "indication_full": "用于高嗜酸性粒细胞增多综合征(HES)的治疗。"},
+        {"indication_short": "血管炎", "indication_full": "用于成人嗜酸性肉芽肿性多血管炎(EGPA)的治疗。"},
+        {"indication_short": "哮喘", "indication_full": "用于儿童(6至<12岁)重度嗜酸粒细胞性哮喘(SEA)的维持治疗。"},
+    ]
+    ppt_guidelines = [
+        {"indication_short": "儿童重度嗜酸粒细胞性哮喘（SEA）", "name": "儿童支气管哮喘诊断与防治指南（2025）", "recommendation": ""},
+        {"indication_short": "嗜酸性肉芽肿性多血管炎（EGPA）", "name": "嗜酸性肉芽肿性多血管炎诊治多学科专家共识（2025年版）", "recommendation": ""},
+    ]
+    _attach_ppt_guidelines(ppt_guidelines, indications)
+    assert indications[0].get("guidelines") is None
+    assert [g["name"] for g in indications[1]["guidelines"]] == ["嗜酸性肉芽肿性多血管炎诊治多学科专家共识（2025年版）"]
+    assert [g["name"] for g in indications[2]["guidelines"]] == ["儿童支气管哮喘诊断与防治指南（2025）"]
 
 
 def test_filter_recommendation_keeps_matching_treatment_line():
@@ -1339,14 +1502,68 @@ def test_nmpa_generics_build_rows_without_brand(monkeypatch):
     assert row["data_note"] == "参考原研"
 
 
-def test_nmpa_generics_truncated_after_five(monkeypatch):
-    """仿制药超过 5 家只建 5 行，并把 total/truncated 带出去给前端提示。"""
+def test_nmpa_generics_skip_modified_new_drug(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 1,
+        "rows": [{
+            "manufacturer": "湖南华纳大药厂股份有限公司", "brand_name": "",
+            "reg_no": "国药准字H20210039", "year": 2021, "dosage_form": "颗粒剂",
+            "specification": "0.5mg", "reg_category": "化药2.2类",
+            "scope": "境内生产药品",
+        }],
+    })
+    products = [{
+        "generic_name": "恩替卡韦片", "brand_name": "博路定", "manufacturer": "百时美施贵宝",
+        "origin_type": "原研", "dosage_form": "片剂",
+        "indications": [{"indication_short": "乙型肝炎", "indication_full": "乙型肝炎",
+                         "approval_country": "中国", "approval_date": ""}],
+    }]
+    info = agent._add_generics_from_nmpa(products, "恩替卡韦片", set())
+    assert len(products) == 1
+    assert info["added"] == 0
+
+
+def test_nmpa_generics_built_without_origin_indications(monkeypatch):
+    """原研暂无适应症时也照常建仿制行；超过 5 家只取最早的 3 家。"""
+    import agent
+
+    rows = [
+        {"manufacturer": f"仿制厂家{i}", "brand_name": "", "year": 2018 + i,
+         "reg_no": f"国药准字H{2018 + i}0001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"}
+        for i in range(6)
+    ]
+    calls = []
+
+    def fake_list(name, max_details=5):
+        calls.append((name, max_details))
+        return {"total": 8, "rows": rows[:max_details], "search_total": 36}
+
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", fake_list)
+    monkeypatch.setattr(agent, "ds_search", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("境内已能建档，不应退回网搜")))
+    products = [{
+        "generic_name": "某药片", "brand_name": "原研名", "manufacturer": "外企",
+        "origin_type": "原研", "dosage_form": "片剂", "indications": [],
+    }]
+    info = agent._add_latest_generics(products, "某药片", "2025-11", set())
+    assert calls == [("某药片", 7)]
+    assert info["total"] == 8 and info["added"] == 3 and info["truncated"] is True
+    generics = products[1:]
+    assert [p["manufacturer"] for p in generics] == ["仿制厂家0", "仿制厂家1", "仿制厂家2"]
+    assert all(p["indications"] == [] and p["data_note"] == "" for p in generics)
+
+
+def test_nmpa_generics_truncated_after_three(monkeypatch):
+    """仿制药超过 3 家只建 3 行，并把 total/truncated 带出去给前端提示。"""
     import agent
 
     rows = [{"manufacturer": f"厂家{i}", "brand_name": "", "year": 2020 + i, "reg_no": f"H{2020 + i}"}
             for i in range(5)]
     monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
-        "total": 12, "rows": rows})
+        "total": 12, "rows": rows[:max_details]})
     monkeypatch.setattr(agent, "ds_search", lambda *a, **k: [])
 
     products = [{
@@ -1356,8 +1573,8 @@ def test_nmpa_generics_truncated_after_five(monkeypatch):
                          "approval_country": "中国", "approval_date": ""}],
     }]
     info = agent._add_latest_generics(products, "某药片", "2025-11", set())
-    assert len(products) == 6            # 原研 1 + 仿制 5
-    assert info["added"] == 5
+    assert len(products) == 4            # 原研 1 + 仿制 3
+    assert info["added"] == 3
     assert info["total"] == 12
     assert info["truncated"] is True
 
@@ -1751,6 +1968,66 @@ def test_legacy_drug_builds_from_nmpa_then_manual(monkeypatch):
     assert generics["indications"][0]["dosage_full"].startswith("每次40mg")
 
 
+def test_legacy_drug_many_domestic_takes_earliest_three(monkeypatch):
+    """老药境内超过 10 家也不能跳过列表，只留批准年份最早的 3 家仿制。"""
+    import agent
+
+    nmpa = {
+        "found": True, "scope": "境内生产药品", "reg_category": "化药1.1类",
+        "reg_no": "国药准字H20050803", "product_name": "阿德福韦酯片",
+        "brand_name": "代丁", "manufacturer": "天津药物研究院药业有限责任公司",
+        "dosage_form": "片剂", "specification": "10mg", "search_total": 36,
+    }
+    monkeypatch.setattr(agent, "_lookup_nmpa", lambda name: (nmpa, name))
+    rows = [
+        {"manufacturer": "天津药物研究院药业有限责任公司", "brand_name": "代丁",
+         "year": 2005, "reg_no": "国药准字H20050803", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "化药1.1类", "scope": "境内生产药品"},
+        {"manufacturer": "山东辰龙药业有限公司", "brand_name": "", "year": 2006,
+         "reg_no": "国药准字H20080033", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+        {"manufacturer": "湖南湘雅制药有限公司", "brand_name": "", "year": 2007,
+         "reg_no": "国药准字H20090001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+        {"manufacturer": "四川美大康华康药业有限公司", "brand_name": "", "year": 2008,
+         "reg_no": "国药准字H20100001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+        {"manufacturer": "江苏吴中医药集团有限公司", "brand_name": "", "year": 2009,
+         "reg_no": "国药准字H20110001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+        {"manufacturer": "河南康达制药有限公司", "brand_name": "", "year": 2010,
+         "reg_no": "国药准字H20120001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+        {"manufacturer": "乐声药业石家庄有限公司", "brand_name": "", "year": 2011,
+         "reg_no": "国药准字H20130001", "dosage_form": "片剂",
+         "specification": "10mg", "reg_category": "", "scope": "境内生产药品"},
+    ]
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", lambda name, max_details=5: {
+        "total": 36, "rows": rows[:max_details], "search_total": 36})
+
+    def fake_infer(products):
+        for i, prod in enumerate(products):
+            if not prod.get("origin_type"):
+                prod["origin_type"] = "原研" if i == 0 else "仿制"
+
+    monkeypatch.setattr(agent, "_infer_origin_types", fake_infer)
+    for name in (
+        "_apply_nmpa_origin_preliminary", "_fill_manual_from_pdf",
+        "_supplement_public_sources", "_fill_from_dxy_list", "_fill_brand_from_metadata",
+        "_enrich_generic_manuals", "_fill_legacy_listing_date",
+        "_fill_missing_approval_dates", "_regex_short_cleanup",
+        "_normalize_indication_outputs",
+    ):
+        monkeypatch.setattr(agent, name, lambda *a, **k: None)
+
+    data = agent._fetch_legacy_drug("阿德福韦酯片", normalize=False)
+    assert data["generics_total"] == 36 and data["generics_added"] == 3
+    assert len(data["products"]) == 4
+    assert "天津药物研究院" in data["products"][0]["manufacturer"]
+    kept = [p["manufacturer"] for p in data["products"][1:]]
+    assert "山东辰龙" in kept[0] and "湖南湘雅" in kept[1] and "四川美大康" in kept[2]
+
+
 def test_old_drug_rule_requires_all_three_and_keeps_three_generics():
     import agent
 
@@ -2123,6 +2400,9 @@ def test_admin_stats_and_audit(client):
     assert stats.status_code == 200, stats.text
     data = stats.json()
     assert "today" in data and "daily" in data and "alerts" in data
+    for key in ("drug_queries", "disease_queries", "avg_drug_cost_cny", "avg_disease_cost_cny"):
+        assert key in data["today"]
+        assert key in data["daily"][0]
     audit = client.get("/admin/audit?limit=5")
     assert audit.status_code == 200, audit.text
     assert "items" in audit.json()
@@ -2302,6 +2582,34 @@ def test_approve_rows_writes_approved_without_draft(client):
             s.commit()
 
 
+def test_delete_rows_bulk(client):
+    from db import SessionLocal
+    from models import Drug
+
+    generics = ["PYTEST_BULK_DELETE_A", "PYTEST_BULK_DELETE_B"]
+    ids = []
+    try:
+        for generic in generics:
+            res = client.post("/drugs", json={
+                "generic_name": generic,
+                "brand_name": "", "manufacturer": "",
+                "indication_short": "测试适应症", "indication_full": "测试适应症",
+                "status": "DRAFT",
+            })
+            assert res.status_code == 200, res.text
+            ids.append(res.json()["id"])
+
+        result = client.post("/drugs/delete-rows", json={"ids": ids})
+        assert result.status_code == 200, result.text
+        assert result.json()["deleted"] == 2
+        with SessionLocal() as s:
+            assert s.query(Drug).filter(Drug.id.in_(ids)).count() == 0
+    finally:
+        with SessionLocal() as s:
+            s.query(Drug).filter(Drug.generic_name.in_(generics)).delete(synchronize_session=False)
+            s.commit()
+
+
 def test_variant_normalized_name_uses_unicode_radical_table():
     from agent import variant_normalized_name
 
@@ -2467,8 +2775,12 @@ def test_llm_short_validation_rejects_fragments():
 def test_origin_registry_mapping_2020():
     import agent
 
-    assert agent._judge_origin_by_reg("化药2.4类") == "原研"
-    assert agent._judge_origin_by_reg("化药2.2类") == "原研"
+    assert agent._judge_origin_by_reg("化药2类") == "改良型新药"
+    assert agent._judge_origin_by_reg("化药2.1类") == "改良型新药"
+    assert agent._judge_origin_by_reg("化药2.2类") == "改良型新药"
+    assert agent._judge_origin_by_reg("化药2.3类") == "改良型新药"
+    assert agent._judge_origin_by_reg("化药2.4类") == "改良型新药"
+    assert agent._judge_origin_by_reg("生物制品2.2类") == "改良型新药"
     assert agent._judge_origin_by_reg("化药3类") == "仿制"
     assert agent._judge_origin_by_reg("化药4类") == "仿制"
     assert agent._judge_origin_by_reg("化药5.1类") == "原研"
@@ -2506,15 +2818,97 @@ def test_nmpa_origin_preliminary_only_fills_blank(monkeypatch):
     assert products[2]["origin_type"] == "仿制"
 
 
-def test_nmpa_origin_does_not_use_domestic_earliest(monkeypatch):
+def test_nmpa_origin_uses_earliest_domestic(monkeypatch):
     import agent
 
     monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
         "found": True, "scope": "境内生产药品", "holder": "境内厂",
+        "reg_category": "化药1.1类",
     })
     products = [{"manufacturer": "境内厂", "origin_type": ""}]
     agent._apply_nmpa_origin_preliminary(products, "某药")
-    assert products[0]["origin_type"] == ""
+    assert products[0]["origin_type"] == "原研"
+
+
+def test_nmpa_origin_excludes_modified_new_drug(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境内生产药品", "holder": "湖南华纳大药厂",
+        "reg_category": "化药2.2类",
+    })
+    assert agent._nmpa_origin_manufacturer("恩替卡韦颗粒") == ""
+
+
+def test_add_nmpa_originator_when_pdf_has_only_other_forms(monkeypatch):
+    import agent
+
+    hit = {
+        "found": True, "scope": "境内生产药品",
+        "product_name": "恩替卡韦片", "brand_name": "博路定",
+        "manufacturer": "中美上海施贵宝制药有限公司", "holder": "中美上海施贵宝制药有限公司",
+        "dosage_form": "片剂", "specification": "0.5mg",
+        "reg_category": "化药1.1类", "reg_no": "国药准字H20052237",
+        "approved_date": "2005-11-14",
+    }
+    monkeypatch.setattr(agent, "_lookup_nmpa", lambda name: (hit, name))
+    products = [{
+        "generic_name": "恩替卡韦颗粒", "brand_name": "",
+        "manufacturer": "湖南华纳大药厂股份有限公司", "origin_type": "改良型新药",
+        "origin_region": "国产", "dosage_form": "颗粒剂",
+        "indications": [], "nhsa_pdf_url": "http://x",
+    }]
+    agent._add_nmpa_originator(products, "恩替卡韦")
+    assert len(products) == 2
+    originator = products[1]
+    assert originator["origin_type"] == "原研"
+    assert originator["brand_name"] == "博路定"
+    assert originator["manufacturer"] == "百时美施贵宝"
+    assert originator["dosage_form"] == "片剂"
+    assert originator["china_approval_date"] == "2005-11-14"
+    # 再跑一次不能重复加
+    agent._add_nmpa_originator(products, "恩替卡韦")
+    assert len(products) == 2
+
+
+def test_pdf_product_merges_into_existing_originator():
+    import agent
+
+    products = [{
+        "generic_name": "美泊利珠单抗注射液", "brand_name": "新可来",
+        "manufacturer": "葛兰素史克", "origin_type": "原研",
+        "origin_region": "进口", "dosage_form": "注射剂",
+        "indications": [], "nhsa_pdf_url": "", "nhsa_ppt_url": "",
+    }]
+    pdf_prod = {
+        "generic_name": "美泊利珠单抗注射液", "brand_name": "新可来",
+        "manufacturer": "葛兰素史克", "origin_type": "原研",
+        "origin_region": "进口", "dosage_form": "注射剂",
+        "indications": [{"indication_short": "哮喘", "indication_full": "哮喘"}],
+        "nhsa_pdf_url": "http://x/a.pdf", "nhsa_ppt_url": "http://x/a.ppt",
+    }
+    assert agent._merge_pdf_into_originator(products, pdf_prod) is True
+    assert len(products) == 1
+    assert products[0]["indications"][0]["indication_short"] == "哮喘"
+    assert products[0]["nhsa_pdf_url"] == "http://x/a.pdf"
+
+
+def test_pdf_other_form_is_not_merged_into_originator():
+    import agent
+
+    products = [{
+        "generic_name": "恩替卡韦片", "brand_name": "博路定",
+        "manufacturer": "百时美施贵宝", "origin_type": "原研",
+        "origin_region": "国产", "dosage_form": "片剂",
+        "indications": [], "nhsa_pdf_url": "", "nhsa_ppt_url": "",
+    }]
+    granule = {
+        "generic_name": "恩替卡韦颗粒", "brand_name": "",
+        "manufacturer": "湖南华纳大药厂", "origin_type": "改良型新药",
+        "origin_region": "国产", "dosage_form": "颗粒剂",
+        "indications": [], "nhsa_pdf_url": "http://x/granule.pdf",
+    }
+    assert agent._merge_pdf_into_originator(products, granule) is False
 
 
 def test_flatten_rejects_english_usage_and_contaminated_fields():
@@ -2568,6 +2962,10 @@ def test_normalize_manufacturer_maps_gsk_english_entities():
 
     assert normalize_manufacturer("Glaxo Operations UK Limited") == "葛兰素史克"
     assert normalize_manufacturer("GlaxoSmithKline Trading Services Limited") == "葛兰素史克"
+    # 益平维的波兰受托生产厂（原 GSK 波兹南工厂）
+    assert normalize_manufacturer("Delpharm Poznan S.A") == "葛兰素史克"
+    assert normalize_manufacturer("Delpharm Poznań Spółka Akcyjna") == "葛兰素史克"
+    assert normalize_manufacturer("Delpharm Milano S.r.l.") != "葛兰素史克"
 
 
 def test_insurance_result_stroke_alias_and_prostate_regimen():
@@ -2594,6 +2992,33 @@ def test_clamp_indication_insurance_text_uses_first_year_after_listing():
     assert main._clamp_indication_insurance_text(
         "2017年进入", "2024-01", tenofovir
     ) == "2024年进入"
+
+
+def test_single_indication_uses_china_listing_date():
+    data = {
+        "generic_name": "丙酚替诺福韦",
+        "drug_type": "化学药",
+        "products": [{
+            "generic_name": "丙酚替诺福韦",
+            "brand_name": "韦立得",
+            "manufacturer": "吉利德",
+            "origin_type": "原研",
+            "origin_region": "进口",
+            "dosage_form": "片剂",
+            "china_approval_date": "2018-11-08",
+            "indications": [{
+                "indication_short": "慢性乙型肝炎",
+                "indication_full": "慢性乙型肝炎",
+                "approval_country": "中国",
+                "approval_date": "",
+            }],
+            "nhsa_pdf_url": "",
+            "nhsa_ppt_url": "",
+        }],
+    }
+    rows = main.flatten_to_rows(data)
+    assert rows[0]["indication_approval_date"] == "2018-11-08"
+    assert rows[0]["insurance_status_text"] == "2020年进入（基本医保）"
 
 
 def test_dxy_search_item_parses_brand_manufacturer_spec():
@@ -2676,3 +3101,503 @@ def test_overseas_indication_skips_china_covered_disease():
         {"慢性阻塞性肺疾病"}, "新可来",
     )
     assert len(prod["indications"]) == 1
+
+
+def test_nmpa_origin_helpers_exclude_api_and_match_origin_manufacturer():
+    import nmpa_source
+
+    assert nmpa_source._origin_manufacturer("上海葛兰素史克药业有限公司") == "葛兰素史克"
+    assert nmpa_source._origin_manufacturer("中美上海施贵宝制药有限公司") == "百时美施贵宝"
+    assert nmpa_source._detail_is_api("富马酸替诺福韦二吡呋酯", {"剂型": "原料药"})
+    assert nmpa_source._detail_is_api("恩替卡韦", {})
+    assert not nmpa_source._detail_is_api("恩替卡韦片", {"剂型": "片剂"})
+
+
+def test_nmpa_400_blank_page_blocks_and_fails_fast(monkeypatch):
+    import json
+
+    import nmpa_source
+
+    monkeypatch.setattr(nmpa_source, "_nmpa_blocked_until", 0.0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_strikes", 0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_reason", "")
+    monkeypatch.setattr(nmpa_source.time, "sleep", lambda _seconds: None)
+
+    class Browser:
+        def __init__(self):
+            self.calls = 0
+
+        def call(self, *args, **kwargs):
+            self.calls += 1
+
+        def js(self, expression):
+            if "placeholder" in expression:
+                return False
+            if "responseStatus" in expression:
+                return json.dumps({"status": 400, "html_len": 39})
+            return None
+
+    browser = Browser()
+    with pytest.raises(nmpa_source.NmpaError, match="HTTP 400"):
+        nmpa_source._open_and_search(browser, "恩替卡韦", "境内生产药品")
+    assert nmpa_source._nmpa_block_strikes == 1
+
+    with pytest.raises(nmpa_source.NmpaError, match="暂不可用"):
+        nmpa_source._open_and_search(browser, "恩替卡韦", "境内生产药品")
+    assert browser.calls == 1
+
+
+def test_nmpa_detail_400_blank_page_blocks_and_fails_fast(monkeypatch):
+    import json
+
+    import nmpa_source
+
+    monkeypatch.setattr(nmpa_source, "_nmpa_blocked_until", 0.0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_strikes", 0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_reason", "")
+    monkeypatch.setattr(nmpa_source.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(nmpa_source, "_goto_row_page", lambda *args, **kwargs: True)
+
+    class Browser:
+        def js(self, expression):
+            if "btn.click()" in expression:
+                return "ok"
+            if "location.href" in expression:
+                return "https://datasearch.nmpa.gov.cn/datasearch/search-info.html?nmpa=x"
+            if "responseStatus" in expression:
+                return json.dumps({"status": 400, "html_len": 39})
+            return None
+
+    with pytest.raises(nmpa_source.NmpaError, match="详情页"):
+        nmpa_source._read_detail(Browser(), "国药准字H20203197")
+    assert nmpa_source._nmpa_block_strikes == 1
+
+
+def test_nmpa_detail_verification_page_stops_without_reopen(monkeypatch, caplog):
+    """详情表格值为空且页面要求滑块验证：直接熔断，不能重开检索页再刷详情。"""
+    import json
+
+    import nmpa_source
+
+    monkeypatch.setattr(nmpa_source, "_nmpa_blocked_until", 0.0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_strikes", 0)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_reason", "")
+    monkeypatch.setattr(nmpa_source.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(nmpa_source, "_goto_row_page", lambda *args, **kwargs: True)
+    monkeypatch.setattr(nmpa_source, "_open_and_search", lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("验证页不应再重新搜索/打开详情")))
+
+    class Browser:
+        def __init__(self):
+            self.rows = [["批准文号", "国药准字H20080032"], ["商品名", ""], ["生产单位", ""]]
+            self.window_shown = False
+
+        def show_window(self):
+            self.window_shown = True
+            return True
+
+        def js(self, expression):
+            if "btn.click()" in expression:
+                return "ok"
+            if "location.href" in expression:
+                return "https://datasearch.nmpa.gov.cn/datasearch/search-info.html?nmpa=x"
+            if "responseStatus" in expression:
+                return json.dumps({"status": 200, "html_len": 161336})
+            if "document.body.innerText" in expression:
+                return "境内生产药品 ——基本信息\n请完成安全验证\n向右滑动完成验证"
+            if "td.innerText" in expression:
+                return json.dumps(self.rows, ensure_ascii=False)
+            return None
+
+    browser = Browser()
+    with caplog.at_level("WARNING"):
+        with pytest.raises(nmpa_source.NmpaError, match="安全验证"):
+            nmpa_source._read_detail(browser, "国药准字H20080032")
+    assert browser.window_shown is True
+    assert nmpa_source._nmpa_block_strikes == 1
+    assert "已显示浏览器窗口" in caplog.text
+
+
+def test_nmpa_manual_verification_cleared_on_new_query(monkeypatch):
+    """新一轮查询解除人工验证拦截，但不清除普通限流冷却。"""
+    import time
+
+    import nmpa_source
+
+    future = time.monotonic() + 200
+    monkeypatch.setattr(nmpa_source, "_nmpa_blocked_until", future)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_strikes", 1)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_reason", nmpa_source._MANUAL_VERIFY_REASON)
+    with pytest.raises(nmpa_source.NmpaError, match="等待人工完成安全验证"):
+        nmpa_source._ensure_nmpa_available()
+    nmpa_source.clear_manual_verification()
+    assert nmpa_source._nmpa_blocked_until == 0.0
+    assert nmpa_source._nmpa_block_strikes == 0
+    assert nmpa_source._nmpa_block_reason == ""
+
+    monkeypatch.setattr(nmpa_source, "_nmpa_blocked_until", future)
+    monkeypatch.setattr(nmpa_source, "_nmpa_block_reason", "HTTP 429")
+    nmpa_source.clear_manual_verification()
+    assert nmpa_source._nmpa_block_reason == "HTTP 429"
+
+
+def test_browser_show_window_moves_and_brings_front():
+    from cde_source import _Browser
+
+    browser = _Browser.__new__(_Browser)
+    calls = []
+
+    def fake_call(method, **params):
+        calls.append((method, params))
+        if method == "Browser.getWindowForTarget":
+            return {"result": {"windowId": 7}}
+        return {"result": {}}
+
+    browser.call = fake_call
+    assert browser.show_window() is True
+    assert [method for method, _ in calls] == [
+        "Browser.getWindowForTarget", "Browser.setWindowBounds", "Page.bringToFront",
+    ]
+    assert calls[1][1]["windowId"] == 7
+    assert calls[1][1]["bounds"]["windowState"] == "normal"
+    assert calls[1][1]["bounds"]["left"] == 80
+
+
+def test_nmpa_detail_empty_stops_without_reopening(monkeypatch, caplog):
+    """没有验证提示但 15 秒轮询后仍为空：停止并缓存，不再整页重开重试。"""
+    import nmpa_source
+
+    monkeypatch.setattr(nmpa_source, "_read_detail", lambda browser, reg_no: {})
+    monkeypatch.setattr(nmpa_source, "_on_detail_page", lambda browser: False)
+    monkeypatch.setattr(nmpa_source, "_open_and_search", lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("不应重新搜索并再次打开详情")))
+    cache = {}
+    with caplog.at_level("WARNING"):
+        assert nmpa_source._read_candidate_detail(object(), "某药片", "境内生产药品",
+                                                  "国药准字H20080032", cache) == {}
+    assert cache["国药准字H20080032"] == {}
+    assert "不重开页面" in caplog.text
+
+
+def test_nmpa_origin_uses_production_unit():
+    import agent
+
+    products = []
+    agent._add_nmpa_originator(products, "富马酸替诺福韦二吡呋酯片", {
+        "found": True, "scope": "境内生产药品", "reg_category": "",
+        "holder": "上海葛兰素史克药业有限公司",
+        "manufacturer": "上海迪赛诺医药集团股份有限公司",
+        "dosage_form": "片剂", "product_name": "富马酸替诺福韦二吡呋酯片",
+        "brand_name": "", "reg_no": "国药准字H20153090",
+        "approved_date": "2024-10-16", "specification": "300mg",
+    })
+    assert products[0]["manufacturer"] == "上海迪赛诺医药"
+
+
+def test_nmpa_same_product_name_accepts_interferon_subtypes():
+    import nmpa_source
+
+    assert nmpa_source._same_product_name("聚乙二醇干扰素α-2a注射液", "聚乙二醇干扰素α")
+    assert nmpa_source._same_product_name("聚乙二醇干扰素α-2b注射液", "聚乙二醇干扰素α")
+    assert nmpa_source._same_product_name("聚乙二醇干扰素α-2b注射液", "聚乙二醇干扰素")
+    assert not nmpa_source._same_product_name(
+        "聚乙二醇干扰素α-2a注射液", "聚乙二醇干扰素α-2b"
+    )
+
+
+def test_nmpa_generics_skip_origin_regno_and_use_product_name(monkeypatch):
+    import agent
+
+    products = [{
+        "generic_name": "艾米替诺福韦片", "brand_name": "恒沐",
+        "manufacturer": "江苏豪森", "origin_type": "原研",
+        "_nmpa_reg_no": "国药准字H20210029", "indications": [],
+    }]
+    rows = [
+        {"manufacturer": "常州恒邦药业有限公司,江苏豪森药业集团有限公司",
+         "brand_name": "恒沐", "reg_no": "国药准字H20210029",
+         "product_name": "艾米替诺福韦片", "year": 2021,
+         "dosage_form": "片剂", "specification": "25mg", "reg_category": ""},
+        {"manufacturer": "齐鲁制药有限公司", "brand_name": "",
+         "reg_no": "国药准字H20210030", "product_name": "艾米替诺福韦片",
+         "year": 2021, "dosage_form": "片剂", "specification": "25mg",
+         "reg_category": ""},
+    ]
+    monkeypatch.setattr(
+        agent.nmpa_source, "list_domestic",
+        lambda *args, **kwargs: {"total": 2, "rows": rows, "search_total": 2},
+    )
+    info = agent._add_generics_from_nmpa(
+        products, "艾米替诺福韦", set(), copy_indications=False
+    )
+    assert info["added"] == 1
+    assert products[1]["manufacturer"] == "齐鲁"
+    assert products[1]["generic_name"] == "艾米替诺福韦片"
+
+
+def test_dxy_brand_fill_requires_manufacturer_match():
+    import agent
+
+    prod = {
+        "generic_name": "富马酸替诺福韦二吡呋酯片",
+        "brand_name": "", "manufacturer": "葛兰素史克",
+    }
+    agent._fill_brand_from_dxy_hit(prod, {
+        "brand_name": "倍信", "manufacturer": "上海迪赛诺医药",
+    })
+    assert prod["brand_name"] == ""
+    agent._fill_brand_from_dxy_hit(prod, {
+        "brand_name": "韦瑞德", "manufacturer": "葛兰素史克",
+    })
+    assert prod["brand_name"] == "韦瑞德"
+
+
+def test_normalize_indications_dedupes_and_fills_origin_child_hbv():
+    import agent
+
+    adult_full = (
+        "恩替卡韦适用于病毒复制活跃，血清丙氨酸氨基转移酶(ALT)持续升高或肝脏组织学"
+        "显示有活动性病变的慢性成人乙型肝炎的治疗（包括代偿及失代偿期肝病患者）。"
+    )
+    child_full = (
+        "也适用于治疗2岁至<18岁慢性HBV感染代偿性肝病的核苷初治儿童患者，"
+        "有病毒复制活跃和血清ALT水平持续升高的证据。"
+    )
+    adult = {"indication_short": "乙型肝炎", "indication_full": adult_full}
+    child = {"indication_short": "HBV感染", "indication_full": child_full}
+    combined = {
+        "indication_short": "乙型肝炎",
+        "indication_full": adult_full + child_full,
+    }
+    origin = {
+        "generic_name": "恩替卡韦片", "manufacturer": "百时美施贵宝",
+        "origin_type": "原研", "indications": [adult],
+    }
+    generic = {
+        "generic_name": "恩替卡韦片", "manufacturer": "北京百奥",
+        "origin_type": "仿制", "indications": [combined, adult, child],
+    }
+    agent._normalize_indication_outputs([origin, generic])
+    assert len(generic["indications"]) == 2
+    assert len(origin["indications"]) == 2
+    assert any(x["indication_short"] == "HBV感染" for x in origin["indications"])
+
+
+def test_brand_helpers_reject_manufacturer_like_and_extract_parentheses():
+    import agent
+
+    assert agent._brand_is_manufacturer_like("上海吉利德", "吉利德")
+    assert not agent._brand_is_manufacturer_like("韦立得", "吉利德")
+    assert agent._brand_from_drug_title(
+        "富马酸丙酚替诺福韦片（韦立得）", "富马酸丙酚替诺福韦片"
+    ) == "韦立得"
+    assert agent._brand_from_drug_title("恩替卡韦分散片(润众)") == "润众"
+
+
+def test_dxy_search_strict_requires_brand_or_manufacturer(monkeypatch):
+    import dxy_source
+
+    monkeypatch.setattr(dxy_source, "search_candidates", lambda name, manufacturer="": [
+        {"brand_name": "某原研", "manufacturer": "外企", "title": "外企药", "url": "u1"},
+        {"brand_name": "目标品牌", "manufacturer": "目标厂", "title": "目标品牌药", "url": "u2"},
+    ])
+    assert dxy_source.search("x", "目标厂", brand="", strict=True)["url"] == "u2"
+    assert dxy_source.search("x", "其他厂", brand="", strict=True) is None
+    assert dxy_source.search("x", "其他厂", brand="目标品牌", strict=True)["url"] == "u2"
+
+
+def test_manual_links_generic_falls_back_to_origin_with_note(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent, "_fetch_vendor_manual", lambda *a, **k: ("", {}, b""))
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
+    origin = {
+        "generic_name": "某药片", "brand_name": "原研名", "manufacturer": "原研厂",
+        "origin_type": "原研", "manual_url": "/manual/origin", "data_note": "",
+    }
+    generic = {
+        "generic_name": "某药片", "brand_name": "仿制名", "manufacturer": "仿制厂",
+        "origin_type": "仿制", "manual_url": "", "data_note": "与原研药一致",
+    }
+    agent._fill_manual_links([origin, generic])
+    assert generic["manual_url"] == "/manual/origin"
+    assert generic["manual_source"] == "origin_ref"
+    assert "参考原研" in generic["data_note"]
+    assert "与原研药一致" in generic["data_note"]
+
+
+def test_generic_rows_fill_three_even_when_origin_manufacturer_in_nmpa_list(monkeypatch):
+    import agent
+
+    rows = [
+        {"manufacturer": "原研厂", "brand_name": "原研名", "year": 2005,
+         "reg_no": "H20050001", "dosage_form": "片剂", "specification": "1mg"},
+        {"manufacturer": "仿制1", "brand_name": "", "year": 2010,
+         "reg_no": "H20100001", "dosage_form": "片剂", "specification": "1mg"},
+        {"manufacturer": "仿制2", "brand_name": "", "year": 2011,
+         "reg_no": "H20110001", "dosage_form": "片剂", "specification": "1mg"},
+        {"manufacturer": "仿制3", "brand_name": "", "year": 2012,
+         "reg_no": "H20120001", "dosage_form": "片剂", "specification": "1mg"},
+    ]
+    calls = {}
+
+    def fake_list_domestic(name, max_details=5, **kwargs):
+        calls["max_details"] = max_details
+        return {"total": 4, "rows": rows[:max_details]}
+
+    monkeypatch.setattr(agent.nmpa_source, "list_domestic", fake_list_domestic)
+    products = [{
+        "generic_name": "某药片", "brand_name": "原研名", "manufacturer": "原研厂",
+        "origin_type": "原研", "dosage_form": "片剂",
+        "indications": [{"indication_short": "测试", "indication_full": "测试",
+                         "approval_country": "中国", "approval_date": ""}],
+    }]
+    info = agent._add_generics_from_nmpa(products, "某药片", set())
+    assert info["added"] == 3
+    assert calls["max_details"] > 3
+    assert [p["manufacturer"] for p in products[1:]] == ["仿制1", "仿制2", "仿制3"]
+
+
+def test_enrich_official_does_not_overwrite_web_brand_with_other_company(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.nmpa_source, "lookup", lambda name: {
+        "found": True, "scope": "境内生产药品",
+        "product_name": "富马酸替诺福韦二吡呋酯片",
+        "brand_name": "", "holder": "上海葛兰素史克药业有限公司",
+        "manufacturer": "上海迪赛诺医药集团股份有限公司",
+        "dosage_form": "片剂", "specification": "300mg",
+    })
+    monkeypatch.setattr(agent.catalog_source, "lookup", lambda *a, **k: {})
+    prod = {
+        "generic_name": "富马酸替诺福韦二吡呋酯", "brand_name": "立生诺",
+        "manufacturer": "北京双鹭", "origin_type": "仿制", "indications": [],
+    }
+    agent._enrich_official([prod])
+    assert prod["manufacturer"] == "北京双鹭"
+    assert prod["brand_name"] == "立生诺"
+
+
+def test_nmpa_pick_origin_prefers_origin_manufacturer_and_skips_api(monkeypatch):
+    import nmpa_source
+
+    rows = [
+        {"product_name": "富马酸替诺福韦二吡呋酯", "reg_no": "国药准字H20130087",
+         "manufacturer": "安徽贝克制药股份有限公司"},
+        {"product_name": "富马酸替诺福韦二吡呋酯片", "reg_no": "国药准字H20103618",
+         "manufacturer": "安徽贝克生物制药有限公司"},
+        {"product_name": "富马酸替诺福韦二吡呋酯片", "reg_no": "国药准字H20133057",
+         "manufacturer": "中孚药业股份有限公司"},
+        {"product_name": "富马酸替诺福韦二吡呋酯片", "reg_no": "国药准字H20153090",
+         "manufacturer": "上海迪赛诺医药集团股份有限公司"},
+    ]
+    details = {
+        "国药准字H20130087": {"剂型": "原料药", "生产单位": "安徽贝克制药股份有限公司"},
+        "国药准字H20103618": {"剂型": "片剂", "生产单位": "安徽贝克生物制药有限公司",
+                             "上市许可持有人": "安徽贝克生物制药有限公司"},
+        "国药准字H20133057": {"剂型": "片剂", "生产单位": "中孚药业股份有限公司",
+                             "上市许可持有人": "中孚药业股份有限公司"},
+        "国药准字H20153090": {"剂型": "片剂", "商品名": "韦瑞德",
+                             "生产单位": "上海迪赛诺医药集团股份有限公司",
+                             "上市许可持有人": "上海葛兰素史克药业有限公司"},
+    }
+    monkeypatch.setattr(
+        nmpa_source, "_read_candidate_detail",
+        lambda browser, drug_name, scope, reg_no, cache: details.get(reg_no, {}),
+    )
+    picked = nmpa_source._pick_origin_candidate(
+        object(), "富马酸替诺福韦二吡呋酯", "境内生产药品", rows, len(rows), {}
+    )
+    assert picked is not None
+    candidate, selected_row = picked
+    assert candidate["product_name"] == "富马酸替诺福韦二吡呋酯片"
+    assert candidate["reg_no"] == "国药准字H20153090"
+    assert candidate["brand_name"] == "韦瑞德"
+    assert candidate["dosage_form"] == "片剂"
+    assert selected_row["reg_no"] == "国药准字H20153090"
+
+
+def test_supplement_39_brand_from_title_only_for_origin(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.cde_source, "fetch_manual_link", lambda *a, **k: {})
+    monkeypatch.setattr(agent.dxy_source, "search", lambda *a, **k: None)
+    monkeypatch.setattr(agent.baike_source, "fetch_drug", lambda *a, **k: {})
+    monkeypatch.setattr(agent.ypk39_source, "fetch", lambda *a, **k: {
+        "title": "富马酸丙酚替诺福韦片(韦立得)", "manufacturer": "",
+        "indications": "", "usage": "",
+    })
+    origin = {
+        "generic_name": "富马酸丙酚替诺福韦片", "brand_name": "", "manufacturer": "吉利德",
+        "origin_type": "原研", "indications": [], "manual_url": "",
+    }
+    generic = {
+        "generic_name": "富马酸丙酚替诺福韦片", "brand_name": "", "manufacturer": "齐鲁",
+        "origin_type": "仿制", "indications": [], "manual_url": "",
+    }
+    agent._supplement_public_sources([origin, generic])
+    assert origin["brand_name"] == "韦立得"
+    assert generic["brand_name"] == ""
+
+
+def test_fill_from_dxy_list_rejects_manufacturer_as_brand(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent.dxy_source, "search_candidates", lambda *a, **k: [{
+        "generic_name": "富马酸丙酚替诺福韦片", "brand_name": "上海吉利德",
+        "manufacturer": "吉利德", "specification": "25mg", "title": "富马酸丙酚替诺福韦片（上海吉利德）",
+        "url": "u",
+    }])
+    prod = {
+        "generic_name": "富马酸丙酚替诺福韦片", "brand_name": "", "manufacturer": "吉利德",
+        "origin_type": "原研", "specification": "",
+    }
+    agent._fill_from_dxy_list([prod])
+    assert prod["brand_name"] == ""
+
+
+def test_ppt_brand_stops_before_manufacturer_line():
+    from skill_vision_parser import _extract_brand_from_text
+
+    text = "通用名：拉米夫定多替拉韦片\n商品名：多伟托\n葛兰素史克（中国）投资有限公司\n目录"
+    assert _extract_brand_from_text(text) == "多伟托"
+    assert _extract_brand_from_text("商品名：多伟托 葛兰素史克（中国）投资有限公司") == "多伟托"
+
+
+def test_numbered_split_keeps_hiv_subclauses_in_one_indication():
+    import re
+
+    from indication_regex import _short, _split_numbered, is_complete_indication_text
+
+    block = (
+        "作为完整治疗方案用于以下两类对本品任一成分无已知耐药相关突变的1型人类免疫缺陷病毒"
+        "（HIV-1）感染成人及12岁以上青少年（体重至少40公斤）患者：（1）无抗逆转录病毒治疗史"
+        "的患者；（2）作为替代治疗方案，用于接受稳定抗逆转录治疗达到病毒学抑制"
+        "（HIV-1 RNA＜50拷贝/mL）且无治疗失败史的患者。"
+    )
+    parts = _split_numbered(block)
+    assert parts == [re.sub(r"\s+", "", block)]
+    assert _short(parts[0]) == "HIV感染"
+    assert is_complete_indication_text("1）感染成人及12岁以上青少年（体重至少40公斤）患者：（1）无抗逆转录病毒治疗史的患者；（") is False
+
+
+def test_hiv_infection_not_labeled_as_aids_and_keeps_insurance_status():
+    from disease_terms import ALIASES_DICT, DISEASE_ALIASES
+    from indication_llm import _fix_hiv_label
+    import main
+
+    assert ALIASES_DICT["hiv"] == "HIV感染"
+    assert "HIV" not in DISEASE_ALIASES["艾滋病"]
+    assert "艾滋病病毒感染" in DISEASE_ALIASES["HIV感染"]
+    assert _fix_hiv_label("艾滋病", "人类免疫缺陷病毒(HIV)感染的成人") == "HIV感染"
+    assert _fix_hiv_label("艾滋病", "艾滋病") == "艾滋病"
+
+    full = (
+        "作为完整治疗方案用于以下两类对本品任一成分无已知耐药相关突变的1型人类免疫缺陷病毒"
+        "（HIV-1）感染成人及12岁以上青少年（体重至少40公斤）患者：（1）无抗逆转录病毒治疗史"
+        "的患者；（2）作为替代治疗方案，用于接受稳定抗逆转录治疗达到病毒学抑制"
+        "（HIV-1 RNA＜50拷贝/mL）且无治疗失败史的患者。"
+    )
+    nhi = main.NHI_DICT["拉米夫定多替拉韦片|口服常释剂型"]
+    assert main._insurance_result(nhi, full, "HIV感染") == "2022年进入"
