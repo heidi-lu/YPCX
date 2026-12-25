@@ -300,6 +300,51 @@ def _term_hits(text: str, terms: list[str]) -> int:
     return hits
 
 
+def _chars_pattern(label: str) -> str:
+    """跨换行/空格匹配中文栏目标题，不改变取回的原文。"""
+    chunks = []
+    for char in label:
+        if char.isspace():
+            continue
+        if char in "“”\"'‘’":
+            chunks.append(r"[\s“”\"'‘’]*")
+        else:
+            chunks.append(re.escape(char) + r"\s*")
+    return "".join(chunks)
+
+
+def _legacy_disease_passage(raw: str, terms: list[str]) -> str:
+    """旧版申报表无「疾病基本情况」栏时，只取疾病负担原文栏目。
+
+    不返回封面、申报时间、规格、价格、政策论证等整份表格。优先取
+    「所治疗疾病对公共健康的影响描述」；若该栏目不是讨论查询疾病则返回空。
+    """
+    headings = (
+        "所治疗疾病对公共健康的影响描述",
+        "疾病对公共健康的影响描述",
+        "对公共健康的影响描述",
+    )
+    boundaries = (
+        "符合“保基本”原则描述", "弥补目录短板描述", "临床管理难度描述",
+        "创新程度", "应用创新", "传承性（仅中成药填写）",
+        "五、创新性信息", "六、公平性信息",
+    )
+    for heading in headings:
+        match = re.search(_chars_pattern(heading), raw)
+        if not match:
+            continue
+        tail = raw[match.end():]
+        end = len(tail)
+        for label in boundaries:
+            boundary = re.search(_chars_pattern(label), tail)
+            if boundary and boundary.start() < end:
+                end = boundary.start()
+        passage = tail[:end].strip()
+        if passage and _term_hits(passage, terms) > 0:
+            return passage
+    return ""
+
+
 def _terms_with_parenthetical_abbreviations(raw: str, terms: list[str]) -> list[str]:
     """补充原文里紧跟病名括号的英文缩写，如 哮喘（SEA）→ SEA。"""
     expanded = list(terms)
@@ -324,7 +369,8 @@ def _record_evidence(record: dict, terms: list[str]) -> dict | None:
 
     新版申报表只取“所治疗疾病基本情况”整段原文，并识别原文里紧跟病名
     括号的英文缩写；栏目写的是其他病时不把整份申报表塞进字段。
-    只有旧模板没有这个栏目时，才回退整份原文，全文照搬、不摘要不改写。
+    旧模板没有这个栏目时，只取「对公共健康的影响描述」原始段落，
+    不返回整份申报表（封面、申报时间、规格、价格、政策说明都不属于疾病信息）。
     """
     section = str(record.get("section_text") or "").strip()
     raw = _record_full_text(record).strip()
@@ -339,10 +385,10 @@ def _record_evidence(record: dict, terms: list[str]) -> dict | None:
             }
         # 有标准栏目但不是当前疾病：这页是其他适应症的资料，不用全文充当证据。
         return None
-    raw_hits = _term_hits(raw, terms)
-    if not raw_hits:
+    passage = _legacy_disease_passage(raw, terms)
+    if not passage:
         return None
-    return {"text": raw, "priority": 1, "hits": raw_hits, "kind": "full_text"}
+    return {"text": passage, "priority": 1, "hits": _term_hits(passage, terms), "kind": "legacy_passage"}
 
 
 def _record_to_source(record: dict, evidence: dict | None = None) -> dict:

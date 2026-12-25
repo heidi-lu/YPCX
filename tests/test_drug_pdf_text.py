@@ -42,17 +42,33 @@ def test_doc_matches_disease_terms():
     assert not drug_pdf_text._doc_matches(record, ["乳腺癌"])
 
 
-def test_old_template_without_section_uses_original_full_text():
+def test_old_template_without_section_extracts_only_disease_burden_passage():
     record = {
         "status": "no_section", "section_text": "",
-        "pages": ["2022年申报材料\n用于成人嗜酸性肉芽肿性多血管炎（EGPA）。\n", "公平性信息\nEGPA是罕见病。"],
+        "pages": [(
+            "2022年国家医保药品目录调整 申报材料\n药品名称：测试药\n申报时间：2022-07-12\n"
+            "所治疗疾病对公共健康的影响描\n述\n"
+            "EGPA全球发病率<4.2/百万，患病率约2-35/百万。\n"
+            "符合“保基本”原则描述\nEGPA为罕见病，纳入医保后基金影响有限。\n"
+            "临床管理难度描述\n治疗有明确依据。"
+        )],
     }
     evidence = drug_pdf_text._record_evidence(record, ["EGPA"])
     assert evidence is not None
-    assert evidence["kind"] == "full_text"
+    assert evidence["kind"] == "legacy_passage"
     assert evidence["priority"] == 1
-    assert "公平性信息\nEGPA是罕见病。" in evidence["text"]
-    assert "申报材料" in evidence["text"]
+    assert evidence["text"].startswith("EGPA全球发病率")
+    assert "患病率约2-35/百万" in evidence["text"]
+    for excluded in ("申报材料", "申报时间", "符合“保基本”", "临床管理难度描述"):
+        assert excluded not in evidence["text"]
+
+
+def test_old_template_unrelated_disease_does_not_dump_full_document():
+    record = {
+        "status": "no_section", "section_text": "",
+        "pages": ["封面提到糖尿病。\n所治疗疾病对公共健康的影响描述\n乳腺癌是恶性肿瘤。\n符合“保基本”原则描述\n政策说明。"],
+    }
+    assert drug_pdf_text._record_evidence(record, ["糖尿病"]) is None
 
 
 def test_modern_section_keeps_original_multiple_diseases_and_stops_before_form_options():
