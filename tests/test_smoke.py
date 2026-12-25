@@ -164,7 +164,27 @@ def test_edition_map_uses_national_execution_year():
     assert EDITION_MAP[2019] == ("2020", "2020年1月1日", "2019")
     assert EDITION_MAP[2020] == ("2021", "2021年3月1日", "2020")
     assert EDITION_MAP[2026] == ("2027", "2027年1月1日", "2026")
-    assert len(EDITION_MAP) == 9
+    assert EDITION_MAP[2000] == ("2000", "2000年5月25日", "2000")
+    assert EDITION_MAP[2004] == ("2004", "2004年", "2004")
+    assert EDITION_MAP[2009] == ("2009", "2009年12月", "2009")
+    assert len(EDITION_MAP) == 12
+
+
+def test_pre2017_catalog_columns_and_execution_rules():
+    from build_dict import execution_for_record, normalize_old_west_forms, sheet_catalog_type
+
+    assert sheet_catalog_type("中药部分") == "基本医保"
+    assert execution_for_record({"edition": 2009, "insurance_category": "甲"}) == (
+        "2009", "2009年12月", "2009"
+    )
+    assert execution_for_record({"edition": 2009, "insurance_category": "乙"}) == (
+        "2010", "2010年", "2009"
+    )
+    alias = {"片剂": "口服常释剂型", "胶囊剂": "口服常释剂型", "颗粒剂": "颗粒剂"}
+    assert normalize_old_west_forms("片剂、胶囊剂", alias) == ["口服常释剂型"]
+    assert normalize_old_west_forms("片剂、胶囊剂、颗粒剂", alias) == ["口服常释剂型", "颗粒剂"]
+    # 原文断词残片不猜，保持原样。
+    assert normalize_old_west_forms("缓释片、剂", alias) == ["缓释片、剂"]
 
 
 def test_catalog_sheet_name_is_prefix_matched():
@@ -221,12 +241,16 @@ def test_split_name_form_keeps_non_form_parens():
 
 
 def test_cross_form_match_hits_same_drug_other_form():
-    """药名自带剂型不同也要命中同一条（A 方案配套）。"""
+    """补入旧目录后，金莲花胶囊优先命中 2004 年独立条目；剂型仍覆盖胶囊和片。"""
     entry = main._match_nhi("金莲花胶囊", "胶囊")
     assert entry is not None
-    assert entry["generic_name"] == "金莲花片"
+    assert entry["generic_name"] == "金莲花胶囊"
+    assert entry["first_year"] == "2004"
     assert "胶囊" in entry["dosage_form"]
     assert "片" in entry["dosage_form"]
+    # 不带历史单独名称、仅用基础名查询时，仍保留跨剂型兜底。
+    base = main._match_nhi("金莲花", "胶囊")
+    assert base is not None and "胶囊" in base["dosage_form"]
 
 
 def test_dictionary_has_no_split_metadata():

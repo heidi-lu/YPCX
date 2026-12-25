@@ -1,6 +1,7 @@
 """从国家医保局年度目录 Excel（多 sheet）生成 nhi_dictionary.json。
 
-数据源：``data/2026_import/20xx年国家医保药品目录*.xlsx``（2017、2019–2026 共 9 版）
+数据源：``data/2026_import/20xx年国家医保药品目录*.xlsx``
+（2000、2004、2009、2017、2019–2026 共 12 版）
 
 设计要点
 --------
@@ -38,6 +39,9 @@ DEFAULT_OUTPUT = os.path.join(BASE_DIR, "nhi_dictionary.json")
 
 # 目录版本年 -> (执行年, 执行日期, 版本年)；2017 版当年内施行，无全国统一施行日
 EDITION_MAP = {
+    2000: ("2000", "2000年5月25日", "2000"),
+    2004: ("2004", "2004年", "2004"),
+    2009: ("2009", "2009年12月", "2009"),
     2017: ("2017", "2017年", "2017"),
     2019: ("2020", "2020年1月1日", "2019"),
     2020: ("2021", "2021年3月1日", "2020"),
@@ -56,15 +60,16 @@ SHEET_KINDS = (
     ("竞价药品", "基本医保"),
     ("西药", "基本医保"),
     ("中成药", "基本医保"),
+    ("中药部分", "基本医保"),
 )
 
 COLUMN_ALIASES = {
-    "name": ("药品名称", "名称"),
+    "name": ("药品名称", "中文名称", "名称"),
     "dosage_form": ("剂型",),
     "code": ("编号",),
     "drug_class": ("药品分类",),
     "part": ("部分",),
-    "restriction": ("备注", "适应症"),
+    "restriction": ("备注", "适应症", "限制使用范围"),
     "price": ("医保支付标准",),
     "brand_name": ("商品名",),
     "holder": ("上市许可持有人",),
@@ -186,7 +191,7 @@ def sheet_catalog_type(title: str) -> str:
 
 def sheet_is_tcm(title: str) -> bool:
     """中成药的剂型不按凡例附表归并，只有西药才走「合并归类」。"""
-    return str(title or "").strip().startswith("中成药")
+    return str(title or "").strip().startswith(("中成药", "中药部分"))
 
 
 def _split_forms(detail: str) -> list[str]:
@@ -225,8 +230,9 @@ def load_form_alias(catalog_dir: str) -> dict[str, str]:
             continue
         try:
             for ws in wb.worksheets:
-                if "凡例" not in str(ws.title):
+                if not any(token in str(ws.title) for token in ("凡例", "剂型归并")):
                     continue
+                ws.reset_dimensions()  # 旧版整理文件的 dimension 记录为 1 列，需按内容重新探测
                 rows = list(ws.iter_rows(values_only=True))
                 header_at = None
                 for i, row in enumerate(rows[:40]):
@@ -513,10 +519,52 @@ def _class_from_row(row) -> str:
         text = str(value).strip()
         if text in _ALL_CLASSES:
             return text
-        m = re.match(r"^([甲乙丙])\s*\d", text)
+        m = re.match(r"^([甲乙丙])类$", text) or re.match(r"^([甲乙丙])\s*\d", text)
         if m:
             return m.group(1)
     return ""
+
+
+def execution_for_record(rec: dict) -> tuple[str, str, str]:
+    """返回 (执行年, 执行日期, 目录版本年)。
+
+    2009年版是分步执行：甲类各统筹地区2009年12月起执行；乙类由各省在
+    2010-03-31前发布本地目录、统筹地区最迟2010-06-30前更新数据库，不能
+    记成2009-01-01或统一的2010-01-01。2004年版发布后由各地年内落地，
+    与2017版一样只记到年；2000年版文件说明明确发布/施行日期为2000-05-25。
+    """
+    if rec.get("edition") == 2009:
+        if rec.get("insurance_category") == "甲":
+            return "2009", "2009年12月", "2009"
+        return "2010", "2010年", "2009"
+    return EDITION_MAP[rec["edition"]]
+
+
+def normalize_old_west_forms(form: str, form_alias: dict[str, str]) -> list[str]:
+    """2000/2004/2009 西药的一格常同时写多个具体剂型，拆成凡例归类后的剂型。
+
+    只有每个拆分片段都能确认（本身已是归类名，或能在剂型归并表找到）才拆；
+    整理文件的断词残片（如“缓释片、剂”）保持原样，不猜。
+    """
+    text = str(form or "").strip()
+    if not text:
+        return [""]
+    groups = set(form_alias.values())
+    exact = normalize_text_key(text)
+    if exact in form_alias:
+        return [form_alias[exact]]
+    if exact in groups:
+        return [exact]
+    pieces = [piece.strip() for piece in re.split(r"[、，,;；/\r\n]+", text) if piece.strip()]
+    mapped = []
+    for piece in pieces:
+        key = normalize_text_key(piece)
+        target = form_alias.get(key, key if key in groups else "")
+        if not target:
+            return [text]
+        if target not in mapped:
+            mapped.append(target)
+    return mapped or [text]
 
 
 def read_catalog_workbook(path: str, edition: int,
@@ -537,6 +585,7 @@ def read_catalog_workbook(path: str, edition: int,
             if not catalog_type:
                 stats[f"跳过sheet:{ws.title}"] += 1
                 continue
+            ws.reset_dimensions()  # 旧版整理文件的 dimension 记录为 1 列
             rows = list(ws.iter_rows(values_only=True))
             if not rows:
                 continue
@@ -567,7 +616,7 @@ def read_catalog_workbook(path: str, edition: int,
                     if form_key in alias and alias[form_key] != form:
                         stats["剂型按凡例归一"] += 1
                         form = alias[form_key]
-                records.append({
+                base_record = {
                     "edition": edition,
                     "sheet": ws.title,
                     "catalog_type": catalog_type,
@@ -582,7 +631,18 @@ def read_catalog_workbook(path: str, edition: int,
                     "holder": _clean_field(get_val(row, idx.get("holder", -1))),
                     "licensee": _clean_field(get_val(row, idx.get("licensee", -1))),
                     "validity": _clean_field(get_val(row, idx.get("validity", -1))),
-                })
+                }
+                forms = [form]
+                if edition <= 2009 and current_part == "西药":
+                    forms = normalize_old_west_forms(form, alias) if alias else [form]
+                    if forms != [form] or (form and normalize_text_key(form) in alias):
+                        stats["剂型按凡例归一"] += 1
+                    if len(forms) > 1:
+                        stats["旧版复合剂型拆分"] += 1
+                for item_form in forms:
+                    item = dict(base_record)
+                    item["dosage_form"] = item_form
+                    records.append(item)
     finally:
         wb.close()
     return records, stats
@@ -689,7 +749,7 @@ def build_dictionary(records: list[dict], catalog_map: dict, name_map: dict,
 
     for rec in records:
         edition = rec["edition"]
-        exec_year, exec_date, catalog_year = EDITION_MAP[edition]
+        exec_year, exec_date, catalog_year = execution_for_record(rec)
         # 药名末尾括号是剂型清单时，名字去掉括号、剂型=自带+括号（凡例：中成药剂型不单列）
         display_raw, form = split_name_form(rec["name"], rec["dosage_form"])
         if display_raw != rec["name"]:
