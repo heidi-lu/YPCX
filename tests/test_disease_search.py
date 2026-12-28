@@ -293,3 +293,15 @@ def test_disease_prompt_rejects_risk_group_as_disease_type():
     assert "GOLD ABE 评估分组" in prompt
     assert "不是疾病分型，也不是疾病分期" in prompt
     assert "GOLD 1～4 级气流受限严重度属于“疾病分期”" in prompt
+
+
+def test_guidelines_are_registered_in_guideline_library_not_disease_sources():
+    import disease_sources
+    import guideline_library
+
+    guideline_ids = {guideline["id"] for guideline in guideline_library.GUIDELINES}
+    source_ids = {source["id"] for source in disease_sources.DISEASE_SOURCES}
+    assert "china_lymphoma_guideline_2026" in guideline_ids
+    assert guideline_ids.isdisjoint(source_ids)
+    assert all(guideline["kind"] == "official_guideline" for guideline in guideline_library.GUIDELINES)
+    assert all(source["kind"] != "official_guideline" for source in disease_sources.DISEASE_SOURCES)

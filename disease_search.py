@@ -32,6 +32,7 @@ from disease_schema import (
     NUMERIC_UNITS,
     format_count_value,
 )
+from guideline_library import GUIDELINES
 
 logger = logging.getLogger(__name__)
 
@@ -301,14 +302,14 @@ def _guideline_excerpt(
 
 
 def _collect_configured_sources(name: str) -> tuple[list[dict], list[str]]:
-    """把 disease_sources.py 里登记的官方指南/论文作为优先来源。
+    """把指南库登记的指南和 disease_sources.py 登记的论文作为优先来源。
 
     - 本地 PDF：按疾病名扫描页面，命中才作为来源，摘录相关页而非整本塞给模型；
     - 没有本地文件的登记来源：只在标题与疾病名相关时尝试读取登记的 pdf_url。
     """
     sources: list[dict] = []
     warnings: list[str] = []
-    for entry in DISEASE_SOURCES:
+    for entry in [*GUIDELINES, *DISEASE_SOURCES]:
         title = str(entry.get("name") or "")
         if entry.get("file"):
             try:
