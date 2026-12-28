@@ -44,7 +44,7 @@ MAX_IMPORT_ROWS = 5000
 DISPLAY_SNAPSHOT_KEYS = {
     "field_sources", "field_variants", "epidemiology", "code_match",
     "sources", "warnings", "filled_count", "elapsed_ms", "generated_at", "model",
-    "refresh_changes", "completeness_audit", "disease_atlases",
+    "refresh_changes", "completeness_audit",
 }
 REFRESH_CHANGE_EXCLUDED = {"疾病ID", "审核状态", "备注", "更新时间"}
 REFRESH_SCHEMA_VERSION = 2
