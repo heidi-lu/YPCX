@@ -751,6 +751,177 @@ def _normalise_field_variants(raw_variants, valid_ids: set[str]) -> dict[str, li
     return result
 
 
+def _disease_atlas_enabled() -> bool:
+    return str(os.getenv("DISEASE_ATLAS_AUTOGEN", "1")).strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _fallback_variant_title(text: str, index: int) -> str:
+    if re.search(r"非浸润性癌|浸润性特殊癌|浸润性非特殊癌|病理分型", text):
+        return "病理学分型"
+    if re.search(r"TNBC|SNF|复旦分型", text):
+        return "精准分子分型（TNBC/SNF）"
+    if re.search(r"ER|PR|HER2|Ki-?67|管腔", text, flags=re.IGNORECASE):
+        return "分子分型（ER/PR/HER2/Ki-67）"
+    if "组织学" in text:
+        return "组织学分型"
+    return f"分型 {index + 1}"
+
+
+_ATLAS_STRUCTURE_PROMPT = """你是医学信息结构化助手。请把给定的“疾病分型”文本整理成树状分类结构，只能使用给定文本中的信息，不得补充文本没有的分型、亚型、数字或结论。
+
+疾病名称：{name}
+输入分型（每项含 variant_index、title、text）：
+{payload}
+
+输出 JSON 对象：
+{{
+  "atlases": [
+    {{
+      "variant_index": 0,
+      "title": "沿用输入的 title；输入没有 title 时用简短分型题头",
+      "branches": [
+        {{
+          "label": "一级分类/类别（尽量短）",
+          "detail": "该类别下的说明、占比、特点或补充；没有就留空",
+          "children": [
+            {{"label": "二级亚型/条目（尽量短）", "detail": "补充说明；没有就留空"}}
+          ]
+        }}
+      ]
+    }}
+  ]
+}}
+
+要求：
+1. 每个输入项都输出一条，variant_index 与输入一致，不遗漏、不合并。
+2. 如果原文明确有分层（如“X分为A、B、C”），把 A/B/C 放入一级 branches；如果每类下还有亚型或条目，放入该 branch 的 children；没有更细层级时 children 留空数组。
+3. 如果原文只是并列的分型/类别，全部放进 branches，children 留空；不要把整段原文作为唯一 branch。
+4. label 少于 40 字，detail 少于 200 字，保持原文顺序。
+5. 只输出 JSON，不要 Markdown。
+"""
+
+
+def _normalise_atlas_branches(raw_branches) -> list[dict]:
+    if not isinstance(raw_branches, list):
+        return []
+    branches: list[dict] = []
+    for raw in raw_branches:
+        if not isinstance(raw, dict):
+            continue
+        label = _cell_text(raw.get("label") or raw.get("name") or raw.get("title") or "")
+        if not label:
+            continue
+        detail = _cell_text(raw.get("detail") or raw.get("description") or "")
+        children: list[dict] = []
+        raw_children = raw.get("children")
+        if isinstance(raw_children, list):
+            for raw_child in raw_children[:16]:
+                if isinstance(raw_child, dict):
+                    child_label = _cell_text(
+                        raw_child.get("label") or raw_child.get("name") or raw_child.get("title") or ""
+                    )
+                    child_detail = _cell_text(
+                        raw_child.get("detail") or raw_child.get("description") or ""
+                    )
+                else:
+                    child_label = _cell_text(raw_child)
+                    child_detail = ""
+                if not child_label:
+                    continue
+                children.append({"label": child_label[:60], "detail": child_detail[:300]})
+        branches.append({"label": label[:60], "detail": detail[:400], "children": children})
+        if len(branches) >= 12:
+            break
+    return branches
+
+
+def _generate_disease_atlases(
+    name: str, fields: dict, field_variants: dict, field_sources: dict,
+) -> list[dict]:
+    """按“疾病分型”的各个版本或单版本正文，生成可渲染的树状结构；失败由调用方降级。"""
+    variants = field_variants.get("疾病分型") if isinstance(field_variants, dict) else None
+    items: list[dict] = []
+    if isinstance(variants, list) and len(variants) >= 2:
+        for index, variant in enumerate(variants):
+            if not isinstance(variant, dict):
+                continue
+            text = _cell_text(variant.get("text"))
+            if not text:
+                continue
+            title = _cell_text(variant.get("title")) or _fallback_variant_title(text, index)
+            items.append({
+                "variant_index": index,
+                "mode": "variant",
+                "title": title,
+                "text": text[:6000],
+                "sources": [str(sid) for sid in (variant.get("sources") or [])],
+            })
+    elif fields.get("疾病分型"):
+        text = _cell_text(fields.get("疾病分型"))
+        if text:
+            items.append({
+                "variant_index": 0,
+                "mode": "single",
+                "title": "疾病分型",
+                "text": text[:6000],
+                "sources": [str(sid) for sid in (field_sources.get("疾病分型") or [])],
+            })
+    if not items:
+        return []
+    payload = json.dumps(
+        [{"variant_index": item["variant_index"], "title": item["title"], "text": item["text"]} for item in items],
+        ensure_ascii=False,
+    )
+    messages = [
+        {"role": "system", "content": "你是严谨的医学信息结构化助手，只输出一个 JSON 对象。"},
+        {"role": "user", "content": _ATLAS_STRUCTURE_PROMPT.format(name=name, payload=payload)},
+    ]
+    scene_token = usage_store.set_scene("disease")
+    try:
+        result = llm_client.chat(
+            messages,
+            stage="disease_atlas",
+            json_mode=True,
+            timeout=120,
+            temperature=0.0,
+            max_tokens=4500,
+            max_attempts=1,
+            raise_on_error=True,
+        )
+    finally:
+        usage_store.reset_scene(scene_token)
+    text = str(getattr(result, "text", "") or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+    parsed = json_repair.loads(text)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("atlases"), list):
+        return []
+    branches_by_index: dict[int, list[dict]] = {}
+    for raw in parsed["atlases"]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            index = int(raw.get("variant_index"))
+        except (TypeError, ValueError):
+            continue
+        branches = _normalise_atlas_branches(raw.get("branches"))
+        if branches:
+            branches_by_index[index] = branches
+    atlases: list[dict] = []
+    for item in items:
+        branches = branches_by_index.get(item["variant_index"])
+        if not branches:
+            continue
+        atlases.append({
+            "variant_index": item["variant_index"],
+            "mode": item["mode"],
+            "title": item["title"],
+            "sources": item["sources"],
+            "branches": branches,
+        })
+    return atlases
+
+
 def _completeness_audit_enabled() -> bool:
     return str(os.getenv("DISEASE_COMPLETENESS_AUDIT", "1")).strip().lower() not in {"0", "false", "off", "no"}
 
@@ -1152,6 +1323,14 @@ def run_disease_search(name: str, raw_links=None) -> dict:
     except Exception as exc:  # noqa: BLE001
         logger.warning("疾病「%s」治疗药品名称联动药品表失败：%s", name, exc)
 
+    disease_atlases: list[dict] = []
+    if _disease_atlas_enabled():
+        try:
+            disease_atlases = _generate_disease_atlases(name, fields, field_variants, field_sources)
+        except Exception as exc:  # noqa: BLE001 - 图谱失败不能影响疾病检索
+            logger.warning("疾病图谱自动生成失败「%s」: %s", name, exc)
+            warnings.append("疾病分型图谱自动生成失败，已跳过（不影响字段检索）")
+
     used_ids = set(declared_used)
     for ids in field_sources.values():
         used_ids.update(ids)
@@ -1171,6 +1350,7 @@ def run_disease_search(name: str, raw_links=None) -> dict:
         "fields": fields,
         "field_sources": field_sources,
         "field_variants": field_variants,
+        "disease_atlases": disease_atlases,
         "epidemiology": epidemiology,
         "code_match": code_match,
         "sources": [

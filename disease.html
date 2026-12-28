@@ -342,6 +342,22 @@
         }
         .atlas-img { max-width: none !important; height: auto; display: inline-block; vertical-align: top; }
         .atlas-caption { margin-top: 8px; color: #64748b; font-size: 12px; line-height: 1.7; }
+        .dynamic-tree { min-width: 640px; color: #172b42; padding: 0.2em; line-height: 1.5; }
+        .dynamic-tree-root {
+            display: inline-block; background: linear-gradient(140deg, #1d2e48, #2b4569); color: #fff;
+            font-weight: 800; font-size: 1.2em; padding: 0.65em 1.15em; border-radius: 0.7em;
+            letter-spacing: 0.5px; box-shadow: 0 8px 20px rgba(29, 46, 72, 0.18);
+        }
+        .dynamic-tree-list { list-style: none; margin: 0.6em 0 0 0.9em; padding: 0 0 0 1.4em; border-left: 2px solid #b9d3f3; }
+        .dynamic-tree-branch { position: relative; margin: 0.75em 0; }
+        .dynamic-tree-branch::before { content: ""; position: absolute; left: -1.4em; top: 1.15em; width: 1.15em; height: 2px; background: #b9d3f3; }
+        .dynamic-tree-node { background: #fff; border: 1px solid #cfe0f5; border-left: 5px solid #2563eb; border-radius: 0.6em; padding: 0.5em 0.85em; box-shadow: 0 3px 10px rgba(23, 43, 66, 0.05); }
+        .dynamic-tree-label { font-weight: 800; color: #0f3d7a; }
+        .dynamic-tree-detail { color: #475569; font-size: 0.88em; margin-top: 0.15em; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+        .dynamic-tree-children { list-style: none; margin: 0.45em 0 0 1.2em; padding: 0 0 0 1.2em; border-left: 2px dashed #c7dbf8; }
+        .dynamic-tree-child { position: relative; margin: 0.4em 0; }
+        .dynamic-tree-child::before { content: ""; position: absolute; left: -1.2em; top: 0.95em; width: 0.95em; height: 2px; background: #c7dbf8; }
+        .dynamic-tree-node-leaf { border-left-color: #7aa7e8; }
 
         @media (max-width: 1000px) {
             .field-grid { grid-template-columns: 1fr; }
@@ -590,6 +606,7 @@
                                         <span class="cite-label">来源</span>
                                         <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
                                     </span>
+                                    <button v-if="header === '疾病分型' && singleAtlasFor(header)" type="button" class="atlas-btn" style="margin-left: 8px" @click="openSingleAtlas(header)">疾病图谱</button>
                                 </template>
                             </template>
                         </div>
@@ -685,11 +702,32 @@
                     <span class="atlas-zoom-text">{{ atlasZoom }}%</span>
                     <el-button size="small" :disabled="atlasZoom >= 300" @click="zoomAtlas(20)">＋ 放大</el-button>
                     <el-button size="small" @click="resetAtlasZoom">100%</el-button>
-                    <a :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
+                    <a v-if="atlasInfo.pageUrl" :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
                 </div>
             </div>
-            <div class="atlas-scroll">
+            <div class="atlas-scroll" v-if="atlasInfo.type === 'image'">
                 <img :src="atlasInfo.imageUrl" :alt="atlasInfo.title" :style="{ width: atlasZoom + '%' }" class="atlas-img">
+            </div>
+            <div class="atlas-scroll" v-else>
+                <div class="dynamic-tree" :style="{ fontSize: (16 * atlasZoom / 100) + 'px' }">
+                    <div class="dynamic-tree-root">{{ atlasInfo.rootLabel }}</div>
+                    <ul class="dynamic-tree-list">
+                        <li v-for="(branch, bi) in atlasInfo.branches" :key="bi" class="dynamic-tree-branch">
+                            <div class="dynamic-tree-node">
+                                <div class="dynamic-tree-label">{{ branch.label }}</div>
+                                <div v-if="branch.detail" class="dynamic-tree-detail">{{ branch.detail }}</div>
+                            </div>
+                            <ul v-if="branch.children && branch.children.length" class="dynamic-tree-children">
+                                <li v-for="(child, ci) in branch.children" :key="ci" class="dynamic-tree-child">
+                                    <div class="dynamic-tree-node dynamic-tree-node-leaf">
+                                        <div class="dynamic-tree-label">{{ child.label }}</div>
+                                        <div v-if="child.detail" class="dynamic-tree-detail">{{ child.detail }}</div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </li>
+                    </ul>
+                </div>
             </div>
             <div class="atlas-caption">{{ atlasInfo.caption }}</div>
         </template>
@@ -870,7 +908,7 @@
             const elapsed = ref(0);
             const progressIndex = ref(0);
             const examples = ["哮喘", "高血压", "2型糖尿病"];
-            const searchSteps = ["读取内置指南/论文与网上资料", "模型整理疾病字段", "校验来源引用"];
+            const searchSteps = ["读取内置指南/论文与网上资料", "模型整理疾病字段", "校验来源引用", "生成分型图谱"];
             const rows = ref([]);
             const total = ref(0);
             const listLoading = ref(false);
@@ -896,7 +934,7 @@
                 progressIndex.value = 0;
                 elapsedTimer = setInterval(() => {
                     elapsed.value += 1;
-                    progressIndex.value = elapsed.value < 1 ? 0 : elapsed.value < 3 ? 1 : 2;
+                    progressIndex.value = elapsed.value < 1 ? 0 : elapsed.value < 3 ? 1 : elapsed.value < 8 ? 2 : 3;
                 }, 1000);
             };
 
@@ -1103,18 +1141,67 @@
             const atlasForVariant = (header, variant, index) => {
                 if (header !== "疾病分型" || !result.value) return null;
                 const name = String(result.value.disease_name || (result.value.fields && result.value.fields["疾病名称"]) || "").replace(/\s+/g, "");
-                if (!name) return null;
                 const title = variantTitle(variant, index);
                 const text = String((variant && variant.text) || "");
-                for (const item of ATLAS_REGISTRY) {
-                    if (item.diseaseName === name && item.match(title, text)) return item;
+                if (name) {
+                    for (const item of ATLAS_REGISTRY) {
+                        if (item.diseaseName === name && item.match(title, text)) return { ...item, type: "image" };
+                    }
+                }
+                const generated = Array.isArray(result.value.disease_atlases) ? result.value.disease_atlases : [];
+                const item = generated.find((entry) => entry && entry.mode !== "single"
+                    && Number(entry.variant_index) === Number(index)
+                    && Array.isArray(entry.branches) && entry.branches.length);
+                if (item) {
+                    return {
+                        type: "tree",
+                        title: item.title || title,
+                        branches: item.branches,
+                        sources: Array.isArray(item.sources) ? item.sources : [],
+                        caption: "按该分型变体的正文与来源自动生成的结构化树状图，仅呈现来源文本内容。"
+                    };
                 }
                 return null;
+            };
+            const singleAtlasFor = (header) => {
+                if (header !== "疾病分型" || !result.value) return null;
+                const generated = Array.isArray(result.value.disease_atlases) ? result.value.disease_atlases : [];
+                const item = generated.find((entry) => entry && entry.mode === "single"
+                    && Array.isArray(entry.branches) && entry.branches.length);
+                if (!item) return null;
+                return {
+                    type: "tree",
+                    title: item.title || "疾病分型",
+                    branches: item.branches,
+                    sources: Array.isArray(item.sources) ? item.sources : [],
+                    caption: "按“疾病分型”正文与来源自动生成的结构化树状图，仅呈现来源文本内容。"
+                };
+            };
+            const buildAtlasDialogInfo = (atlas, title) => {
+                if (atlas.type === "tree") {
+                    const diseaseName = String(result.value
+                        ? (result.value.disease_name || (result.value.fields && result.value.fields["疾病名称"]) || "")
+                        : "").trim();
+                    return {
+                        ...atlas,
+                        dialogTitle: `疾病图谱 · ${title}`,
+                        title: `${title} · 分型树`,
+                        rootLabel: diseaseName ? `${diseaseName} · ${title}` : title
+                    };
+                }
+                return { ...atlas, dialogTitle: atlas.dialogTitle || `疾病图谱 · ${title}`, title: `${title} · ${atlas.title}` };
             };
             const openAtlas = (header, variant, index) => {
                 const atlas = atlasForVariant(header, variant, index);
                 if (!atlas) return;
-                atlasInfo.value = { ...atlas, title: `${variantTitle(variant, index)} · ${atlas.title}` };
+                atlasInfo.value = buildAtlasDialogInfo(atlas, variantTitle(variant, index));
+                atlasZoom.value = 100;
+                atlasVisible.value = true;
+            };
+            const openSingleAtlas = (header) => {
+                const atlas = singleAtlasFor(header);
+                if (!atlas) return;
+                atlasInfo.value = buildAtlasDialogInfo(atlas, atlas.title || "疾病分型");
                 atlasZoom.value = 100;
                 atlasVisible.value = true;
             };
@@ -1171,6 +1258,7 @@
                     const snapshot = {
                         field_sources: current.field_sources || {},
                         field_variants: current.field_variants || {},
+                        disease_atlases: current.disease_atlases || [],
                         epidemiology: current.epidemiology || [],
                         code_match: current.code_match || null,
                         sources: current.sources || [],
@@ -1261,6 +1349,7 @@
                         fields,
                         field_sources: {},
                         field_variants: {},
+                        disease_atlases: [],
                         epidemiology: [],
                         code_match: null,
                         sources: [],
@@ -1280,6 +1369,7 @@
                     fields,
                     field_sources: snapshot.field_sources || {},
                     field_variants: snapshot.field_variants || {},
+                    disease_atlases: Array.isArray(snapshot.disease_atlases) ? snapshot.disease_atlases : [],
                     epidemiology: Array.isArray(snapshot.epidemiology) ? snapshot.epidemiology : [],
                     code_match: snapshot.code_match || null,
                     sources: Array.isArray(snapshot.sources) ? snapshot.sources : [],
@@ -1484,7 +1574,7 @@
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
                 refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
                 refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
-                fieldHint, variantTitle, atlasForVariant, openAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom,
+                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom,
                 treatmentDrugNames, drugSearchUrl,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
                 openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
