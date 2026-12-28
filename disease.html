@@ -331,6 +331,7 @@
         .atlas-btn:hover { background: #bfdbfe; }
         .drug-link { color: #1d4ed8; text-decoration: none; border-bottom: 1px dashed #93c5fd; padding: 0 1px; }
         .drug-link:hover { color: #1e40af; border-bottom-color: #1e40af; }
+        .drug-sep { color: #94a3b8; margin: 0 2px; }
         .atlas-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 2px 10px; }
         .atlas-toolbar-title { font-weight: 800; color: #0f172a; font-size: 15px; }
         .atlas-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -366,6 +367,33 @@
             background: #fff3df; border: 1px solid #f0d0a1; color: #9c5007; font-size: 0.82em;
             font-weight: 800; vertical-align: 0.12em;
         }
+        .atlas-tree-zoom { min-width: 700px; display: inline-block; text-align: left; padding: 0.3em 0.4em; }
+        .atlas-tree-holder { position: relative; display: inline-block; padding: 0.35em 0.55em 0.6em 0.1em; }
+        .atlas-tree-lines { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 0; }
+        .atlas-tree-canvas { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 1em; }
+        .tb-branch { display: flex; align-items: center; }
+        .tb-node {
+            flex: 0 0 auto; max-width: 24em; background: #fff; border: 1px solid #cfe0f5;
+            border-left: 0.28em solid #2563eb; border-radius: 0.5em; padding: 0.42em 0.7em;
+            box-shadow: 0 0.15em 0.5em rgba(23, 43, 66, 0.05);
+        }
+        .tb-node-root {
+            max-width: 24em; background: linear-gradient(140deg, #1d2e48, #2b4569); color: #fff;
+            border: none; border-radius: 0.65em; padding: 0.6em 0.95em;
+            box-shadow: 0 0.5em 1.2em rgba(29, 46, 72, 0.18);
+        }
+        .tb-label { font-size: 0.96em; font-weight: 800; color: #0f3d7a; line-height: 1.45; }
+        .tb-node-root .tb-label { font-size: 1.06em; color: #fff; }
+        .tb-pct { font-size: 0.88em; font-weight: 700; color: #b45309; white-space: nowrap; }
+        .tb-node-root .tb-pct { color: #ffe1a8; }
+        .tb-detail {
+            font-size: 0.78em; font-weight: 500; color: #5b6b7f; margin-top: 0.15em;
+            line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+        }
+        .tb-node-root .tb-detail { color: rgba(255, 255, 255, 0.82); }
+        .tb-children { display: flex; flex-direction: column; justify-content: center; gap: 0.7em; margin-left: 2.6em; }
+        .atlas-tree-notes { margin-top: 0.6em; color: #64748b; font-size: 0.82em; line-height: 1.6; }
+        .atlas-tree-note + .atlas-tree-note { margin-top: 0.2em; }
 
         @media (max-width: 1000px) {
             .field-grid { grid-template-columns: 1fr; }
@@ -581,7 +609,14 @@
                                 </template>
                                 <template v-else>
                                     <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line" :class="{ 'is-variant-updated': !!variantUpdateFor(header, vi) }">
-                                        <span>{{ variant.text }}</span>
+                                        <span v-if="header === '治疗药品名称'" class="drug-links">
+                                            <template v-for="(drug, di) in variantDrugNames(variant.text)" :key="di">
+                                                <span v-if="di > 0" class="drug-sep">；</span>
+                                                <a :href="drugSearchUrl(drug)" target="_blank" rel="noopener noreferrer"
+                                                   class="drug-link" :title="'在药品页查看/检索：' + drug">{{ drug }}</a>
+                                            </template>
+                                        </span>
+                                        <span v-else>{{ variant.text }}</span>
                                         <span class="variant-links" v-if="variant.sources && variant.sources.length">
                                             <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
                                                :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
@@ -594,9 +629,12 @@
                             <template v-else>
                                 <template v-if="header === '治疗药品名称' && treatmentDrugNames(header).length">
                                     <span class="drug-links">
-                                        <a v-for="(drug, di) in treatmentDrugNames(header)" :key="di" :href="drugSearchUrl(drug)"
+                                        <template v-for="(drug, di) in treatmentDrugNames(header)" :key="di">
+                                        <span v-if="di > 0" class="drug-sep">；</span>
+                                        <a :href="drugSearchUrl(drug)"
                                            target="_blank" rel="noopener noreferrer" class="drug-link"
                                            :title="'在药品页查看/检索：' + drug">{{ drug }}</a>
+                                        </template>
                                     </span>
                                     <span class="field-cites" v-if="citationsFor(header).length">
                                         <span class="cite-label">来源</span>
@@ -717,30 +755,14 @@
                 <img :src="atlasInfo.imageUrl" :alt="atlasInfo.title" :style="{ width: atlasZoom + '%' }" class="atlas-img">
             </div>
             <div class="atlas-scroll" v-else>
-                <div class="dynamic-tree" :style="{ fontSize: (16 * atlasZoom / 100) + 'px' }">
-                    <div class="dynamic-tree-root">
-                        <div>{{ atlasInfo.rootLabel }}</div>
-                        <div v-if="atlasInfo.rootDetail" class="dynamic-tree-root-detail">{{ atlasInfo.rootDetail }}</div>
+                <div class="atlas-tree-zoom" :style="{ fontSize: (16 * atlasZoom / 100) + 'px' }">
+                    <div class="atlas-tree-holder">
+                        <svg class="atlas-tree-lines"></svg>
+                        <div class="atlas-tree-canvas" v-html="atlasTreeHtml"></div>
                     </div>
-                    <div v-if="atlasInfo.notes && atlasInfo.notes.length" class="dynamic-tree-notes">
-                        <div v-for="(note, ni) in atlasInfo.notes" :key="ni" class="dynamic-tree-note">注：{{ note }}</div>
+                    <div v-if="atlasInfo.notes && atlasInfo.notes.length" class="atlas-tree-notes">
+                        <div v-for="(note, ni) in atlasInfo.notes" :key="ni" class="atlas-tree-note">注：{{ note }}</div>
                     </div>
-                    <ul class="dynamic-tree-list">
-                        <li v-for="(branch, bi) in atlasInfo.branches" :key="bi" class="dynamic-tree-branch">
-                            <div class="dynamic-tree-node">
-                                <div class="dynamic-tree-label">{{ branch.label }}<span v-if="branch.pct" class="dynamic-tree-pct">{{ branch.pct }}</span></div>
-                                <div v-if="branch.detail" class="dynamic-tree-detail">{{ branch.detail }}</div>
-                            </div>
-                            <ul v-if="branch.children && branch.children.length" class="dynamic-tree-children">
-                                <li v-for="(child, ci) in branch.children" :key="ci" class="dynamic-tree-child">
-                                    <div class="dynamic-tree-node dynamic-tree-node-leaf">
-                                        <div class="dynamic-tree-label">{{ child.label }}<span v-if="child.pct" class="dynamic-tree-pct">{{ child.pct }}</span></div>
-                                        <div v-if="child.detail" class="dynamic-tree-detail">{{ child.detail }}</div>
-                                    </div>
-                                </li>
-                            </ul>
-                        </li>
-                    </ul>
                 </div>
             </div>
             <div class="atlas-caption">{{ atlasInfo.caption }}</div>
@@ -752,7 +774,7 @@
 <script src="https://unpkg.com/element-plus@2.5.6/dist/index.full.js"></script>
 <script src="https://unpkg.com/element-plus@2.5.6/dist/locale/zh-cn.js"></script>
 <script>
-    const { createApp, ref, reactive, computed, onMounted, onBeforeUnmount } = Vue;
+    const { createApp, ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } = Vue;
     const { ElMessage, ElMessageBox } = ElementPlus;
 
     const HEADERS = [
@@ -873,6 +895,9 @@
     const ATLAS_OPEN = "（(【[";
     const ATLAS_CLOSE = "）)】]";
     const normalizeAtlasText = (value) => String(value ?? "").replace(/\u00a0/g, " ").replace(/[\t ]+/g, " ").trim();
+    const escapeAtlasHtml = (value) => String(value ?? "")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#039;");
     const findTopLevelAtlas = (text, markers) => {
         const sorted = [...markers].sort((a, b) => b.length - a.length);
         let depth = 0;
@@ -919,90 +944,131 @@
         const stripped = label.replace(/(?:共|为)?[一二三四五六七八九十两\d]+(?:个|种)?(?:主要)?(?:生物学)?(?:亚型|类型|分型|分类)$/u, "").trim();
         return stripped.length >= 2 ? stripped : label;
     };
-    const parseAtlasParen = (rawContent) => {
-        let content = normalizeAtlasText(rawContent)
-            .replace(/^(?:包括|包含|如|例如|分为|主要有|主要为|具体包括|常见包括)[:：]?\s*/, "");
-        if (!content) return { children: [], detail: "" };
-        let segments = splitTopLevelAtlas(content, ["；", ";", "\n", "以及"]);
-        if (segments.length === 1) segments = splitTopLevelAtlas(content, ["、", "及", "和"]);
-        const hasColon = segments.some((segment) => {
-            const marker = findTopLevelAtlas(segment, ["：", ":"]);
-            return !!marker && marker.index > 0 && marker.index < segment.length - 1;
-        });
-        const children = [];
-        const detailParts = [];
-        let current = null;
-        for (const rawSegment of segments) {
-            const segment = rawSegment.trim();
-            if (!segment) continue;
-            if (/^(常与|常伴|常合并|多与|多伴|常见于|多见于|注|备注|注意)/.test(segment)) {
-                detailParts.push(segment);
-                continue;
-            }
-            const colon = findTopLevelAtlas(segment, ["：", ":"]);
-            if (colon && colon.index > 0) {
-                const label = segment.slice(0, colon.index).trim();
-                const detail = segment.slice(colon.index + colon.marker.length).trim();
-                current = { label, detail, pct: "", children: [] };
-                children.push(current);
-            } else if (hasColon && current) {
-                current.detail = current.detail ? `${current.detail}；${segment}` : segment;
-            } else if (!hasColon) {
-                const items = segment.length > 6 && /[及和]/.test(segment)
-                    ? splitTopLevelAtlas(segment, ["及", "和"])
-                    : [segment];
-                for (const item of items) {
-                    const clean = item.trim();
-                    if (!clean) continue;
-                    if (/^(常与|常伴|常合并|多与|多伴|常见于|多见于)/.test(clean)) {
-                        detailParts.push(clean);
-                        continue;
-                    }
-                    children.push({ label: clean, detail: "", pct: "", children: [] });
-                }
-            } else {
-                children.push({ label: segment, detail: "", pct: "", children: [] });
-            }
-        }
-        return { children, detail: detailParts.join("；") };
+    const isAtlasNoteSegment = (segment) => /^(常与|常伴|常合并|多与|多伴|常见于|多见于|注|备注|注意)/.test(segment);
+    const extractTrailingAtlasPct = (label) => {
+        const match = label.match(/((?:约|大约|近|超过|逾|占|约为|约占)?\s*\d+(?:\.\d+)?\s*(?:[%％](?:\s*[-–—~～至]\s*\d+(?:\.\d+)?\s*[%％])?|[-–—~～至]\s*\d+(?:\.\d+)?\s*[%％]))\s*$/);
+        if (!match) return { label, pct: "" };
+        const clean = label.slice(0, match.index).trim().replace(/[（(]\s*$/, "").trim();
+        return { label: clean || label, pct: match[1].replace(/\s+/g, "") };
     };
-    const parseAtlasBranch = (segment) => {
-        let text = normalizeAtlasText(segment)
-            .replace(/^(?:包括|包含|如|例如|分为|主要有|主要为)[:：]?\s*/, "")
-            .trim();
-        let label = text;
-        let detailParts = [];
-        let children = [];
-        let depth = 0;
-        let start = -1;
-        let end = -1;
-        for (let i = 0; i < text.length; i++) {
-            const ch = text[i];
-            if (ch === "（" || ch === "(") {
-                if (depth === 0) start = i;
-                depth++;
-            } else if (ch === "）" || ch === ")") {
-                depth = Math.max(0, depth - 1);
-                if (depth === 0 && start >= 0) { end = i; break; }
+    const parseAtlasNode = (rawSegment, depth = 0) => {
+        let segment = normalizeAtlasText(rawSegment)
+            .replace(/^(?:包括|包含|如|例如|分为|主要有|主要表现为|主要为|具体包括|常见包括)[:：]?\s*/, "");
+        const parenContents = [];
+        let outer = "";
+        let buffer = "";
+        let depthCount = 0;
+        for (let i = 0; i < segment.length; i++) {
+            const ch = segment[i];
+            if (ATLAS_OPEN.includes(ch)) {
+                if (depthCount === 0) buffer = "";
+                else buffer += ch;
+                depthCount++;
+            } else if (ATLAS_CLOSE.includes(ch)) {
+                depthCount = Math.max(0, depthCount - 1);
+                if (depthCount === 0) {
+                    parenContents.push(buffer);
+                    buffer = "";
+                } else {
+                    buffer += ch;
+                }
+            } else if (depthCount === 0) {
+                outer += ch;
+            } else {
+                buffer += ch;
             }
         }
-        if (start >= 0 && end > start) {
-            const before = text.slice(0, start).trim();
-            const content = text.slice(start + 1, end).trim();
-            const after = text.slice(end + 1).trim();
-            label = (before + after).trim() || text;
+        let label = outer.trim();
+        const pctParts = [];
+        const detailParts = [];
+        let children = [];
+        const trailing = extractTrailingAtlasPct(label);
+        label = trailing.label;
+        if (trailing.pct) pctParts.push(trailing.pct);
+        for (const rawContent of parenContents) {
+            const content = rawContent.trim();
+            if (!content) continue;
+            const hasPercent = /[%％]/.test(content);
             const listLike = /[；;]|[：:]|、|以及/.test(content)
                 || /^(?:包括|包含|如|例如|分为|主要有|主要为)/.test(content);
+            if (hasPercent && !listLike) {
+                pctParts.push(content);
+                continue;
+            }
+            if (hasPercent && listLike && /^(约占|占|仅占|相当于|约为|约)/.test(content) && content.length <= 80 && !/[；;]/.test(content)) {
+                pctParts.push(content);
+                continue;
+            }
             if (listLike) {
-                const parsed = parseAtlasParen(content);
-                children = parsed.children;
-                if (parsed.detail) detailParts.push(parsed.detail);
-            } else if (content) {
+                const rawList = splitTopLevelAtlas(content, ["；", ";", "\n", "以及"]);
+                const kept = [];
+                for (const item of rawList) {
+                    if (isAtlasNoteSegment(item)) detailParts.push(item);
+                    else kept.push(item);
+                }
+                if (kept.length) {
+                    children = children.concat(parseAtlasList(kept.join("；"), depth + 1));
+                }
+            } else {
                 detailParts.push(content);
             }
         }
         label = stripTrailingAtlasCount(label);
-        return { label, detail: detailParts.join("；"), pct: "", children };
+        return {
+            label,
+            detail: detailParts.join("；"),
+            pct: [...new Set(pctParts.filter(Boolean))].join("，"),
+            children,
+        };
+    };
+    const parseAtlasList = (rawContent, depth = 0) => {
+        if (depth > 6) return [];
+        const content = normalizeAtlasText(rawContent)
+            .replace(/^(?:包括|包含|如|例如|分为|主要有|主要表现为|主要为|具体包括|常见包括)[:：]?\s*/, "");
+        if (!content) return [];
+        let segments = splitTopLevelAtlas(content, ["；", ";", "\n", "以及"]);
+        if (segments.length === 1) segments = splitTopLevelAtlas(content, ["、", "及", "和"]);
+        if (!segments.length) return [];
+        const hasColon = segments.some((segment) => {
+            const colon = findTopLevelAtlas(segment, ["：", ":"]);
+            return !!colon && colon.index > 0 && colon.index < segment.length - 1;
+        });
+        const nodes = [];
+        let currentCategory = null;
+        for (const rawSegment of segments) {
+            const segment = rawSegment.trim();
+            if (!segment || isAtlasNoteSegment(segment)) continue;
+            const colon = findTopLevelAtlas(segment, ["：", ":"]);
+            if (colon && colon.index > 0) {
+                const label = segment.slice(0, colon.index).trim();
+                const rest = segment.slice(colon.index + colon.marker.length).trim();
+                currentCategory = parseAtlasNode(label, depth);
+                if (rest) {
+                    const items = splitTopLevelAtlas(rest, ["；", ";", "、", "以及", "及", "和"]);
+                    currentCategory.children = (currentCategory.children || []).concat(
+                        items.map((item) => parseAtlasNode(item, depth + 1)).filter((node) => node.label)
+                    );
+                }
+                nodes.push(currentCategory);
+            } else if (currentCategory && hasColon) {
+                const items = segment.length > 6 && /[及和]/.test(segment)
+                    ? splitTopLevelAtlas(segment, ["及", "和"])
+                    : [segment];
+                for (const item of items) {
+                    const node = parseAtlasNode(item.trim(), depth + 1);
+                    if (node.label) currentCategory.children.push(node);
+                }
+            } else {
+                const items = segment.length > 6 && /[及和]/.test(segment)
+                    ? splitTopLevelAtlas(segment, ["及", "和"])
+                    : [segment];
+                for (const item of items) {
+                    const node = parseAtlasNode(item.trim(), depth);
+                    if (node.label) nodes.push(node);
+                }
+            }
+        }
+        return nodes;
     };
     const parseAtlasText = (rawText, fallbackLabel, proportionTexts) => {
         let work = normalizeAtlasText(rawText);
@@ -1035,7 +1101,7 @@
                 if (split.length > 1) parts = split;
             }
             for (const part of parts) {
-                const branch = parseAtlasBranch(part);
+                const branch = parseAtlasNode(part, 0);
                 if (branch.label) branches.push(branch);
             }
         }
@@ -1049,23 +1115,33 @@
             }
         }
         const applyPercent = (node) => {
-            if (!node || node.pct) return;
-            const label = normalizeAtlasText(node.label).replace(/[（(].*?[）)]/g, "").replace(/\s+/g, "");
-            if (label.length < 2) return;
-            for (const segment of proportionSegments) {
-                if (normalizeAtlasText(segment).replace(/\s+/g, "").includes(label)) {
-                    const pct = extractAtlasPercent(segment);
-                    if (pct) { node.pct = pct; return; }
+            if (!node) return;
+            if (!node.pct) {
+                const label = normalizeAtlasText(node.label).replace(/[（(].*?[）)]/g, "").replace(/\s+/g, "");
+                if (label.length >= 2) {
+                    for (const segment of proportionSegments) {
+                        if (normalizeAtlasText(segment).replace(/\s+/g, "").includes(label)) {
+                            const pct = extractAtlasPercent(segment);
+                            if (pct) { node.pct = pct; break; }
+                        }
+                    }
                 }
             }
+            for (const child of node.children || []) applyPercent(child);
         };
-        for (const branch of branches) {
-            applyPercent(branch);
-            for (const child of branch.children || []) applyPercent(child);
-        }
+        for (const branch of branches) applyPercent(branch);
         return { branches, rootDetail, notes };
     };
-
+    const renderAtlasTreeNodeHtml = (node, depth = 0) => {
+        const children = Array.isArray(node.children) ? node.children : [];
+        const nodeClass = depth === 0 ? "tb-node tb-node-root" : "tb-node";
+        const pct = node.pct ? `<span class="tb-pct">（${escapeAtlasHtml(node.pct)}）</span>` : "";
+        const detail = node.detail ? `<div class="tb-detail">${escapeAtlasHtml(node.detail)}</div>` : "";
+        const childHtml = children.length
+            ? `<div class="tb-children">${children.map((child) => renderAtlasTreeNodeHtml(child, depth + 1)).join("")}</div>`
+            : "";
+        return `<div class="tb-branch${depth === 0 ? " tb-root-branch" : ""}"><div class="${nodeClass}"><div class="tb-label"><span class="tb-label-text">${escapeAtlasHtml(node.label || "")}</span>${pct}</div>${detail}</div>${childHtml}</div>`;
+    };
     let csrfToken = "";
     const rawFetch = window.fetch.bind(window);
     window.fetch = async (input, init = {}) => {
@@ -1420,24 +1496,100 @@
                 }
                 return { ...atlas, dialogTitle: atlas.dialogTitle || `疾病图谱 · ${title}`, title: `${title} · ${atlas.title}` };
             };
+            const drawAtlasTreeLines = () => {
+                const holder = document.querySelector(".el-dialog .atlas-tree-holder");
+                const svg = holder ? holder.querySelector(".atlas-tree-lines") : null;
+                if (!holder || !svg) return;
+                const base = holder.getBoundingClientRect();
+                const paths = [];
+                const toLocal = (el) => {
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        left: rect.left - base.left,
+                        right: rect.right - base.left,
+                        top: rect.top - base.top,
+                        bottom: rect.bottom - base.top
+                    };
+                };
+                holder.querySelectorAll(".tb-children").forEach((childrenBox) => {
+                    const branch = childrenBox.parentElement;
+                    const parentNode = branch ? branch.querySelector(":scope > .tb-node") : null;
+                    const childNodes = Array.from(childrenBox.querySelectorAll(":scope > .tb-branch > .tb-node"));
+                    if (!parentNode || !childNodes.length) return;
+                    const parent = toLocal(parentNode);
+                    const parentY = parent.top + (parent.bottom - parent.top) / 2;
+                    const childRects = childNodes.map(toLocal);
+                    const childY = (rect) => rect.top + (rect.bottom - rect.top) / 2;
+                    const childLeft = Math.min(...childRects.map((rect) => rect.left));
+                    const busX = parent.right + Math.max(12, (childLeft - parent.right) / 2);
+                    paths.push(`M ${parent.right} ${parentY} H ${busX}`);
+                    paths.push(`M ${busX} ${childY(childRects[0])} V ${childY(childRects[childRects.length - 1])}`);
+                    childRects.forEach((rect) => {
+                        paths.push(`M ${busX} ${childY(rect)} H ${rect.left}`);
+                    });
+                });
+                const width = Math.max(1, holder.scrollWidth);
+                const height = Math.max(1, holder.scrollHeight);
+                svg.setAttribute("width", width);
+                svg.setAttribute("height", height);
+                svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+                while (svg.firstChild) svg.removeChild(svg.firstChild);
+                const ns = "http://www.w3.org/2000/svg";
+                paths.forEach((d) => {
+                    const path = document.createElementNS(ns, "path");
+                    path.setAttribute("d", d);
+                    path.setAttribute("fill", "none");
+                    path.setAttribute("stroke", "#4f7fd8");
+                    path.setAttribute("stroke-width", "2");
+                    path.setAttribute("stroke-linecap", "round");
+                    path.setAttribute("stroke-linejoin", "round");
+                    svg.appendChild(path);
+                });
+            };
+            const revealAtlas = (info) => {
+                atlasInfo.value = info;
+                atlasZoom.value = 100;
+                atlasVisible.value = true;
+                nextTick(() => {
+                    drawAtlasTreeLines();
+                    setTimeout(drawAtlasTreeLines, 120);
+                });
+            };
             const openAtlas = (header, variant, index) => {
                 const atlas = atlasForVariant(header, variant, index);
                 if (!atlas) return;
-                atlasInfo.value = buildAtlasDialogInfo(atlas, variantTitle(variant, index));
-                atlasZoom.value = 100;
-                atlasVisible.value = true;
+                revealAtlas(buildAtlasDialogInfo(atlas, variantTitle(variant, index)));
             };
             const openSingleAtlas = (header) => {
                 const atlas = singleAtlasFor(header);
                 if (!atlas) return;
-                atlasInfo.value = buildAtlasDialogInfo(atlas, atlas.title || "疾病分型");
-                atlasZoom.value = 100;
-                atlasVisible.value = true;
+                revealAtlas(buildAtlasDialogInfo(atlas, atlas.title || "疾病分型"));
             };
             const zoomAtlas = (delta) => {
                 atlasZoom.value = Math.max(100, Math.min(300, atlasZoom.value + Number(delta || 0)));
+                nextTick(() => {
+                    drawAtlasTreeLines();
+                    setTimeout(drawAtlasTreeLines, 40);
+                });
             };
-            const resetAtlasZoom = () => { atlasZoom.value = 100; };
+            const resetAtlasZoom = () => {
+                atlasZoom.value = 100;
+                nextTick(() => {
+                    drawAtlasTreeLines();
+                    setTimeout(drawAtlasTreeLines, 40);
+                });
+            };
+            const atlasTreeHtml = computed(() => {
+                const info = atlasInfo.value;
+                if (!info || info.type !== "tree") return "";
+                const root = {
+                    label: info.rootLabel || info.title || "疾病分型",
+                    detail: info.rootDetail || "",
+                    pct: "",
+                    children: info.branches || []
+                };
+                return renderAtlasTreeNodeHtml(root, 0);
+            });
             const splitDrugNames = (text) => String(text ?? "")
                 .split(/[;；、,，\r\n]+/)
                 .map((item) => item.trim())
@@ -1447,6 +1599,7 @@
                 const value = result.value.fields ? result.value.fields[header] : "";
                 return splitDrugNames(cleanSourceLabels(value));
             };
+            const variantDrugNames = (text) => splitDrugNames(cleanSourceLabels(text));
             const drugSearchUrl = (name) => `/index.html?drug=${encodeURIComponent(String(name || "").trim())}&auto=1`;
 
             const triggerDownload = (blob, filename) => {
@@ -1800,8 +1953,8 @@
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
                 refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
                 refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
-                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom,
-                treatmentDrugNames, drugSearchUrl,
+                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, atlasTreeHtml, zoomAtlas, resetAtlasZoom,
+                treatmentDrugNames, variantDrugNames, drugSearchUrl,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
                 openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
                 handleSelectionChange,
