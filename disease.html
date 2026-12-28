@@ -941,6 +941,22 @@
         parts.push(current);
         return parts.map((item) => item.trim()).filter(Boolean);
     };
+    const findTopLevelAtlasRegex = (text, regex) => {
+        const source = String(text ?? "");
+        const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+        const pattern = new RegExp(regex.source, flags);
+        let depth = 0;
+        for (let i = 0; i < source.length; i++) {
+            const ch = source[i];
+            if (ATLAS_OPEN.includes(ch)) { depth++; continue; }
+            if (ATLAS_CLOSE.includes(ch)) { depth = Math.max(0, depth - 1); continue; }
+            if (depth !== 0) continue;
+            pattern.lastIndex = i;
+            const match = pattern.exec(source);
+            if (match && match.index === i) return match;
+        }
+        return null;
+    };
     const ATLAS_PCT_RE = /(?:约占|约为|大约|占比约|占比|高达|可达|接近|仅占|只占|超过|逾|占|约|近)?\s*\d+(?:\.\d+)?\s*(?:[%％](?:\s*[-–—~～至]\s*\d+(?:\.\d+)?\s*[%％])?|[-–—~～至]\s*\d+(?:\.\d+)?\s*[%％])/;
     const extractAtlasPercent = (text) => {
         const match = String(text || "").match(ATLAS_PCT_RE);
@@ -977,7 +993,7 @@
             .trim()
             .replace(/黏/g, "粘")
             .toLowerCase();
-        const canonical = raw.replace(/卵巢/g, "").replace(/腺癌/g, "癌").replace(/的/g, "");
+        const canonical = raw.replace(/恶性肿瘤/g, "肿瘤").replace(/卵巢/g, "").replace(/腺癌/g, "癌").replace(/的/g, "");
         const loose = canonical.replace(/肿瘤/g, "癌");
         return { raw, canonical, loose };
     };
@@ -1038,7 +1054,7 @@
             .replace(/[，,：:；;。\s]+$/g, "")
             .trim();
         if (!text) return null;
-        if (/[；;。]/.test(text)) return null;
+        if (splitTopLevelAtlas(text, ["。", "；", ";"]).length > 1) return null;
         let label = text;
         let detail = "";
         const method = text.match(/^(.*?)((?:按|根据|依据|基于|按照).+)$/);
@@ -1193,9 +1209,10 @@
         if (!content) return [];
         const clauses = splitTopLevelAtlas(content, ["；", ";", "。", "\n", "以及"]);
         const nodes = [];
-        let current = null;
-        for (let index = 0; index < clauses.length; index++) {
-            const clause = clauses[index].trim();
+        let currentCategory = null;
+        let currentSubgroup = null;
+        for (const rawClause of clauses) {
+            const clause = rawClause.trim();
             if (!clause) continue;
             if (isAtlasNoteSegment(clause)) {
                 notes.push(clause);
@@ -1203,45 +1220,71 @@
             }
             const stripped = clause.replace(ATLAS_LEAD_OPENER_RE, "").trim();
             if (!stripped) continue;
-            const subgroup = splitAtlasSubgroupClause(stripped);
-            if (subgroup) {
-                const labelInfo = splitAtlasHeadLabel(subgroup.label) || { label: subgroup.label.trim(), detail: "" };
-                const groupNode = parseAtlasNode(labelInfo.label, depth, ctx);
-                if (labelInfo.detail) groupNode.detail = [groupNode.detail, labelInfo.detail].filter(Boolean).join("；");
-                groupNode.children = (groupNode.children || []).concat(
-                    splitAtlasLeafItems(subgroup.rest).map((item) => parseAtlasNode(item, depth + 1, ctx)).filter((node) => node.label)
-                );
-                addAtlasNode(nodes, groupNode);
-                current = groupNode;
-                continue;
-            }
             const colon = findTopLevelAtlas(stripped, ["：", ":"]);
             if (colon && colon.index > 0) {
                 const labelRaw = stripped.slice(0, colon.index).trim();
-                const rest = stripped.slice(colon.index + colon.marker.length).trim().replace(ATLAS_LEAD_OPENER_RE, "").trim();
+                const rest = stripped.slice(colon.index + colon.marker.length).trim();
                 const labelInfo = splitAtlasHeadLabel(labelRaw) || { label: labelRaw, detail: "" };
-                const groupNode = parseAtlasNode(labelInfo.label, depth, ctx);
+                const categoryNode = parseAtlasNode(labelInfo.label, depth, ctx);
+                if (labelInfo.detail) categoryNode.detail = [categoryNode.detail, labelInfo.detail].filter(Boolean).join("；");
+                const restText = rest.replace(ATLAS_LEAD_OPENER_RE, "").trim();
+                currentCategory = categoryNode;
+                currentSubgroup = null;
+                if (restText) {
+                    const subgroup = splitAtlasSubgroupClause(restText);
+                    if (subgroup) {
+                        const groupInfo = splitAtlasHeadLabel(subgroup.label) || { label: subgroup.label.trim(), detail: "" };
+                        const groupNode = parseAtlasNode(groupInfo.label, depth + 1, ctx);
+                        if (groupInfo.detail) groupNode.detail = [groupNode.detail, groupInfo.detail].filter(Boolean).join("；");
+                        groupNode.children = (groupNode.children || []).concat(
+                            splitAtlasLeafItems(subgroup.rest).map((item) => parseAtlasNode(item, depth + 2, ctx)).filter((node) => node.label)
+                        );
+                        categoryNode.children = (categoryNode.children || []).concat([groupNode]);
+                        currentSubgroup = groupNode;
+                    } else {
+                        const restColon = findTopLevelAtlas(restText, ["：", ":"]);
+                        if (restColon && restColon.index > 0) {
+                            parseAtlasList(restText, depth + 1, ctx).forEach((node) => addAtlasNode(categoryNode.children, node));
+                        } else {
+                            splitAtlasLeafItems(restText).map((item) => parseAtlasNode(item, depth + 1, ctx))
+                                .filter((node) => node.label)
+                                .forEach((node) => addAtlasNode(categoryNode.children, node));
+                        }
+                    }
+                }
+                addAtlasNode(nodes, categoryNode);
+                continue;
+            }
+            if (currentCategory && /^(?:恶性|交界性|良性|交界性或良性|交界性及良性|良恶性)$/.test(stripped)) {
+                const tierNode = parseAtlasNode(stripped, depth + 1, ctx);
+                currentCategory.children = Array.isArray(currentCategory.children) ? currentCategory.children : [];
+                addAtlasNode(currentCategory.children, tierNode);
+                currentSubgroup = tierNode;
+                continue;
+            }
+            const subgroup = splitAtlasSubgroupClause(stripped);
+            if (subgroup) {
+                const labelInfo = splitAtlasHeadLabel(subgroup.label) || { label: subgroup.label.trim(), detail: "" };
+                const groupNode = parseAtlasNode(labelInfo.label, currentCategory ? depth + 1 : depth, ctx);
                 if (labelInfo.detail) groupNode.detail = [groupNode.detail, labelInfo.detail].filter(Boolean).join("；");
-                if (isStructuredAtlasRest(rest)) {
-                    const remaining = [rest].concat(clauses.slice(index + 1)).join("；");
-                    groupNode.children = (groupNode.children || []).concat(parseAtlasList(remaining, depth + 1, ctx));
+                groupNode.children = (groupNode.children || []).concat(
+                    splitAtlasLeafItems(subgroup.rest).map((item) => parseAtlasNode(item, currentCategory ? depth + 2 : depth + 1, ctx)).filter((node) => node.label)
+                );
+                if (currentCategory) {
+                    currentCategory.children = Array.isArray(currentCategory.children) ? currentCategory.children : [];
+                    addAtlasNode(currentCategory.children, groupNode);
+                } else {
                     addAtlasNode(nodes, groupNode);
-                    current = groupNode;
-                    break;
                 }
-                if (rest) {
-                    groupNode.children = (groupNode.children || []).concat(
-                        splitAtlasLeafItems(rest).map((item) => parseAtlasNode(item, depth + 1, ctx)).filter((node) => node.label)
-                    );
-                }
-                addAtlasNode(nodes, groupNode);
-                current = groupNode;
+                currentSubgroup = groupNode;
                 continue;
             }
             const items = splitAtlasLeafItems(stripped);
-            const itemNodes = items.map((item) => parseAtlasNode(item, current ? depth + 1 : depth, ctx)).filter((node) => node.label);
-            if (current) {
-                current.children = (current.children || []).concat(itemNodes);
+            const itemNodes = items.map((item) => parseAtlasNode(item, currentSubgroup || currentCategory ? depth + 1 : depth, ctx)).filter((node) => node.label);
+            if (currentSubgroup) {
+                currentSubgroup.children = (currentSubgroup.children || []).concat(itemNodes);
+            } else if (currentCategory) {
+                currentCategory.children = (currentCategory.children || []).concat(itemNodes);
             } else {
                 itemNodes.forEach((node) => addAtlasNode(nodes, node));
             }
@@ -1249,6 +1292,86 @@
         return nodes;
     };
     const isAtlasMethodStyle = (text) => /^(?:按|根据|依据|基于|按照)/.test(text);
+    const ATLAS_ENUM_MARKER_RE = /(?:[0-9一二三四五六七八九十两]+)\s*种(?:主要)?[^；;：:。]{0,10}?(?:亚型|类型|分型|分类)\s*[：:]/;
+    const ATLAS_PROSE_LEAD_RE = /^(?:较少见的情况是|少见情况是|其他情况是|其余情况是|另外|此外|以下|如下|见下|其中)/;
+    const isAtlasEnumerationStop = (clause) => {
+        const text = String(clause || "").trim();
+        if (!text) return true;
+        if (ATLAS_PROSE_LEAD_RE.test(text) && !/[%％]/.test(text)) return true;
+        if (!/[%％]/.test(text) && /(?:是|包括|包含|如下|分为|涉及)$/.test(text) && text.length > 2) return true;
+        return false;
+    };
+    const extractAtlasProseCategories = (text) => {
+        const source = normalizeAtlasText(text);
+        if (!source) return [];
+        let body = "";
+        const involved = source.search(/(?:涉及|包括|包含|见于|如)/);
+        if (involved > 0) {
+            body = source.slice(involved).replace(/^(?:涉及|包括|包含|见于|如)\s*/, "").trim();
+        } else {
+            const matched = source.match(/(?:情况是|类型是|如下)[：:，,]?\s*(.+)$/);
+            if (matched) body = matched[1].trim();
+        }
+        if (!body) return [];
+        const nodes = [];
+        for (const item of splitAtlasLeafItems(body)) {
+            const node = parseAtlasNode(item, 1, {});
+            if (node.label) addAtlasNode(nodes, node);
+        }
+        return nodes;
+    };
+    const parseAtlasNarrativeStatement = (statement, depth, ctx) => {
+        if (depth > 0) return null;
+        const marker = findTopLevelAtlasRegex(statement, ATLAS_ENUM_MARKER_RE);
+        if (!marker || marker.index <= 0) return null;
+        const before = statement.slice(0, marker.index).trim();
+        const after = statement.slice(marker.index + marker[0].length).trim();
+        if (!after) return null;
+        const beforeClauses = splitTopLevelAtlas(before, ["；", ";"]);
+        let containerLabel = "";
+        for (const rawClause of beforeClauses) {
+            const clause = rawClause.trim();
+            if (!clause || /^(?:其中|这|该|上述)/.test(clause)) continue;
+            const matched = clause.match(/(?:约|大约|近|超过|逾|高达|可达)?\s*\d+(?:\.\d+)?\s*[%％]?\s*(?:至\s*\d+(?:\.\d+)?\s*[%％]\s*)?[^；;]*?(?:是|为|占)\s*([^；;]+)$/);
+            if (!matched) continue;
+            const candidate = matched[1].replace(/[。，,；;]+$/g, "").trim();
+            if (candidate && candidate.length <= 30 && !/[0-9%％]/.test(candidate)) {
+                containerLabel = candidate;
+                break;
+            }
+        }
+        const afterClauses = splitTopLevelAtlas(after, ["；", ";"]);
+        const itemNodes = [];
+        let restStart = afterClauses.length;
+        for (let i = 0; i < afterClauses.length; i++) {
+            const clause = afterClauses[i].trim();
+            if (!clause) continue;
+            if (isAtlasEnumerationStop(clause)) {
+                restStart = i;
+                break;
+            }
+            for (const item of splitAtlasLeafItems(clause)) {
+                const node = parseAtlasNode(item, depth + 1, ctx);
+                if (node.label) addAtlasNode(itemNodes, node);
+            }
+        }
+        if (!itemNodes.length) return null;
+        const branches = [];
+        if (containerLabel) {
+            const container = parseAtlasNode(containerLabel, depth, ctx);
+            container.children = itemNodes;
+            addAtlasNode(branches, container);
+        } else {
+            itemNodes.forEach((node) => addAtlasNode(branches, node));
+        }
+        for (const rawClause of afterClauses.slice(restStart)) {
+            const clause = rawClause.trim();
+            if (!clause) continue;
+            if (ATLAS_PROSE_LEAD_RE.test(clause) && !/[%％]/.test(clause) && !/(?:涉及|包括|包含|见下|如下)/.test(clause)) continue;
+            extractAtlasProseCategories(clause).forEach((node) => addAtlasNode(branches, node));
+        }
+        return { kind: "plain", branches };
+    };
     const parseAtlasStatement = (rawStatement, depth, ctx) => {
         const statement = normalizeAtlasText(rawStatement).replace(/^[，,；;：:\s]+|[，,；;：:\s]+$/g, "");
         if (!statement) return null;
@@ -1301,6 +1424,23 @@
                     else (parsed.branches || []).forEach((node) => addAtlasNode(branches, node));
                 }
                 return { kind: "plain", branches };
+            }
+        }
+        const narrative = parseAtlasNarrativeStatement(statement, depth, ctx);
+        if (narrative) return narrative;
+        if (parallelClauses.length > 1) {
+            const firstClause = parallelClauses[0];
+            const firstColon = findTopLevelAtlas(firstClause, ["：", ":"]);
+            const firstOpener = findTopLevelAtlas(firstClause, ATLAS_TOP_OPENERS);
+            const firstHasMarker = (firstColon && firstColon.index > 0) || (firstOpener && firstOpener.index > 0);
+            if (!firstHasMarker && /(?:按|根据|依据|基于|按照).*(?:分类|分型|分层|划分|类型)$/.test(firstClause)) {
+                const headInfo = splitAtlasHeadLabel(firstClause);
+                if (headInfo) {
+                    const head = parseAtlasNode(headInfo.label, depth, ctx);
+                    if (headInfo.detail) head.detail = [head.detail, headInfo.detail].filter(Boolean).join("；");
+                    head.children = (head.children || []).concat(parseAtlasList(parallelClauses.slice(1).join("；"), depth + 1, ctx));
+                    return { kind: "head", head, acceptsFollowing: true };
+                }
             }
         }
         const colon = findTopLevelAtlas(statement, ["：", ":"]);
@@ -1767,6 +1907,15 @@
                     const main = result.value.fields && result.value.fields["分型占比"];
                     const mainSources = (result.value.field_sources && result.value.field_sources["分型占比"]) || [];
                     if (main && (!sourceIds.length || mainSources.map(String).some((sid) => sourceIds.includes(sid)))) texts.push(main);
+                }
+                if (!texts.length) {
+                    const main = result.value.fields && result.value.fields["分型占比"];
+                    if (main) texts.push(main);
+                }
+                if (!texts.length && Array.isArray(variants)) {
+                    for (const item of variants) {
+                        if (item && item.text) texts.push(item.text);
+                    }
                 }
                 return texts;
             };
