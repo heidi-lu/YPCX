@@ -26,6 +26,7 @@ from auth import actor_snapshot, require_admin, require_user, write_audit
 from db import get_db
 from disease_search import DiseaseSearchError, run_disease_search
 from disease_schema import (
+    EPIDEMIOLOGY_HEADERS,
     HEADERS,
     canonical_header,
     clean_payload,
@@ -46,6 +47,7 @@ DISPLAY_SNAPSHOT_KEYS = {
     "refresh_changes",
 }
 REFRESH_CHANGE_EXCLUDED = {"疾病ID", "审核状态", "备注", "更新时间"}
+REFRESH_CORE_FIELDS = ("治疗方案", "治疗药品名称")
 
 
 def _split_values(value) -> list[str]:
@@ -80,10 +82,53 @@ def _refresh_value_text(value: object) -> str:
     return "" if value is None else str(value).strip()
 
 
+def _normalize_epidemiology_rows(rows: object) -> list[tuple[str, ...]]:
+    if not isinstance(rows, list):
+        return []
+    normalized: list[tuple[str, ...]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        normalized.append(tuple(_refresh_value_text(row.get(header)) for header in EPIDEMIOLOGY_HEADERS))
+    return normalized
+
+
+def _categorize_refresh_changes(changed_fields: list, changes: dict) -> dict:
+    core_fields: list[str] = []
+    supplemented_fields: list[str] = []
+    added_fields: list[str] = []
+    removed_fields: list[str] = []
+    for header in changed_fields:
+        change_type = (changes.get(header) or {}).get("type") or "changed"
+        if change_type == "added":
+            added_fields.append(header)
+        elif change_type == "removed":
+            removed_fields.append(header)
+        elif header in REFRESH_CORE_FIELDS:
+            core_fields.append(header)
+        else:
+            supplemented_fields.append(header)
+    return {
+        "core_fields": core_fields,
+        "supplemented_fields": supplemented_fields,
+        "added_fields": added_fields,
+        "removed_fields": removed_fields,
+    }
+
+
 def _build_refresh_changes(
-    before: dict, after: dict, refreshed_at: datetime | None = None,
+    before: dict,
+    after: dict,
+    refreshed_at: datetime | None = None,
+    *,
+    epidemiology_before: object = None,
+    epidemiology_after: object = None,
 ) -> dict:
-    """对比刷新前后的 48 个业务字段，返回本次新增/变化/清空的字段。"""
+    """对比刷新前后的业务字段，区分核心更新与补充完善/首次补全/清空。
+
+    治疗方案、治疗药品名称属于核心更新；旧的流行病学多行明细发生变化时
+    单独用 statistics_changed 标记。完整差异始终保留在 changes 里。
+    """
     changed_fields: list[str] = []
     changes: dict[str, dict] = {}
     for header in HEADERS:
@@ -101,11 +146,39 @@ def _build_refresh_changes(
             change_type = "changed"
         changed_fields.append(header)
         changes[header] = {"type": change_type, "old": old_text}
+    categories = _categorize_refresh_changes(changed_fields, changes)
+    old_stats = _normalize_epidemiology_rows(epidemiology_before)
+    new_stats = _normalize_epidemiology_rows(epidemiology_after)
+    statistics_changed = bool(old_stats) and old_stats != new_stats
     return {
         "refreshed_at": _format_db_time(refreshed_at),
         "changed_fields": changed_fields,
         "count": len(changed_fields),
         "changes": changes,
+        **categories,
+        "statistics_changed": statistics_changed,
+        "core_count": len(categories["core_fields"]) + (1 if statistics_changed else 0),
+    }
+
+
+def _normalize_refresh_changes(raw: object) -> dict | None:
+    """兼容旧版 refresh_changes（无 core_fields 等分类字段），读时补齐分类。"""
+    if not isinstance(raw, dict):
+        return None
+    category_keys = ("core_fields", "supplemented_fields", "added_fields", "removed_fields",
+                     "statistics_changed", "core_count")
+    if all(key in raw for key in category_keys):
+        return raw
+    changes = raw.get("changes") if isinstance(raw.get("changes"), dict) else {}
+    raw_fields = raw.get("changed_fields")
+    changed_fields = [str(header) for header in raw_fields] if isinstance(raw_fields, list) else list(changes)
+    categories = _categorize_refresh_changes(changed_fields, changes)
+    statistics_changed = bool(raw.get("statistics_changed", False))
+    return {
+        **raw,
+        **categories,
+        "statistics_changed": statistics_changed,
+        "core_count": len(categories["core_fields"]) + (1 if statistics_changed else 0),
     }
 
 
@@ -184,6 +257,10 @@ def _disease_detail(row: Disease, snapshot: DiseaseDisplaySnapshot | None) -> di
             # 业务字段始终取库中最新值；来源、版本、统计多行取保存的展示快照。
             parsed["fields"] = data
             payload = parsed
+    if payload is not None:
+        normalized_changes = _normalize_refresh_changes(payload.get("refresh_changes"))
+        if normalized_changes is not None:
+            payload = {**payload, "refresh_changes": normalized_changes}
     detail = {
         **data,
         "display_snapshot": payload,
@@ -709,6 +786,15 @@ async def refresh_disease(
     except DiseaseSearchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     before = to_dict(row)
+    old_snapshot = db.get(DiseaseDisplaySnapshot, disease_id)
+    old_epidemiology: list = []
+    if old_snapshot is not None:
+        try:
+            old_payload = json.loads(old_snapshot.snapshot_json or "{}")
+        except (TypeError, ValueError):
+            old_payload = None
+        if isinstance(old_payload, dict) and isinstance(old_payload.get("epidemiology"), list):
+            old_epidemiology = old_payload["epidemiology"]
     preserved = {"review_status": row.review_status, "note": row.note}
     now = datetime.now()
     try:
@@ -722,7 +808,11 @@ async def refresh_disease(
         row.updated_time = now
         row.updated_by = current_user.username
         final_fields = to_dict(row)
-        refresh_changes = _build_refresh_changes(before, final_fields, now)
+        refresh_changes = _build_refresh_changes(
+            before, final_fields, now,
+            epidemiology_before=old_epidemiology,
+            epidemiology_after=result.get("epidemiology") or [],
+        )
         snapshot_payload = {**result, "refresh_changes": refresh_changes}
         _store_display_snapshot(db, disease_id, snapshot_payload, final_fields, refreshed_at=now)
         db.commit()

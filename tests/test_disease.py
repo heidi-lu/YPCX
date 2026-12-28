@@ -238,6 +238,7 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
         "英文缩写": "EGTST",
         "疾病编码": f"{name}_code",
         "疾病简介": "旧简介",
+        "治疗方案": "旧的治疗方案",
         "治疗药品名称": "糖皮质激素；美泊利珠单抗",
         "审核状态": "已通过",
         "备注": "人工备注不能丢",
@@ -280,7 +281,8 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
 
     new_result = {
         "fields": {
-            "疾病名称": name, "疾病简介": "更新后的简介", "治疗方案": "新的治疗方案",
+            "疾病名称": name, "疾病大类": "呼吸系统疾病",
+            "疾病简介": "更新后的简介", "治疗方案": "新的治疗方案",
             "治疗药品名称": "", "审核状态": "", "备注": "模型的新备注",
         },
         "field_sources": {"疾病简介": ["S1"]},
@@ -304,19 +306,27 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     assert updated["display_snapshot"]["sources"][0]["url"] == "https://example.com/new"
     assert updated["refreshed_at"]
     changes = updated["display_snapshot"]["refresh_changes"]
-    assert changes["changed_fields"] == ["疾病简介", "治疗方案", "治疗药品名称"]
-    assert changes["count"] == 3
+    assert changes["changed_fields"] == ["疾病大类", "疾病简介", "治疗方案", "治疗药品名称"]
+    assert changes["count"] == 4
+    assert changes["changes"]["疾病大类"] == {"type": "added", "old": ""}
     assert changes["changes"]["疾病简介"] == {"type": "changed", "old": "旧简介"}
-    assert changes["changes"]["治疗方案"]["type"] == "added"
+    assert changes["changes"]["治疗方案"] == {"type": "changed", "old": "旧的治疗方案"}
     assert changes["changes"]["治疗药品名称"] == {
         "type": "removed", "old": "糖皮质激素；美泊利珠单抗",
     }
+    assert changes["core_fields"] == ["治疗方案"]
+    assert changes["supplemented_fields"] == ["疾病简介"]
+    assert changes["added_fields"] == ["疾病大类"]
+    assert changes["removed_fields"] == ["治疗药品名称"]
+    assert changes["statistics_changed"] is True
+    assert changes["core_count"] == 2
     assert "审核状态" not in changes["changes"]
     assert "备注" not in changes["changes"]
     assert "更新时间" not in changes["changes"]
     assert updated["refresh_changes"]["changed_fields"] == changes["changed_fields"]
     reloaded = admin_client.get(f"/diseases/{disease_id}").json()
     assert reloaded["display_snapshot"]["refresh_changes"]["changed_fields"] == changes["changed_fields"]
+    assert reloaded["display_snapshot"]["refresh_changes"]["core_fields"] == ["治疗方案"]
     listing = admin_client.get("/diseases", params={"q": name}).json()["items"]
     listed = next(item for item in listing if item["疾病ID"] == disease_id)
     assert listed["refreshed_at"] == updated["refreshed_at"]
@@ -355,7 +365,45 @@ def test_refresh_changes_ignores_whitespace_and_system_fields():
         "审核状态": "已通过",
         "备注": "新备注",
     }
-    changes = disease_routes._build_refresh_changes(before, after)
+    old_stats = [{"患病率": "1%", "统计口径": "测试人群", "source_ids": ["S1"]}]
+    same_stats_other_sources = [{"患病率": "1%", "统计口径": "测试人群", "source_ids": ["S9"]}]
+    changes = disease_routes._build_refresh_changes(
+        before, after, epidemiology_before=old_stats, epidemiology_after=same_stats_other_sources,
+    )
     assert changes["changed_fields"] == []
     assert changes["count"] == 0
     assert changes["changes"] == {}
+    assert changes["core_fields"] == []
+    assert changes["statistics_changed"] is False
+    assert changes["core_count"] == 0
+
+    changed_stats = disease_routes._build_refresh_changes(
+        before, after,
+        epidemiology_before=old_stats,
+        epidemiology_after=[{"患病率": "2%", "统计口径": "测试人群"}],
+    )
+    assert changed_stats["statistics_changed"] is True
+    assert changed_stats["core_fields"] == []
+    assert changed_stats["core_count"] == 1
+
+
+def test_legacy_refresh_changes_are_categorized_for_existing_snapshots():
+    import disease_routes
+
+    legacy = {
+        "changed_fields": ["疾病别名", "疾病大类", "治疗方案", "治疗药品名称"],
+        "count": 4,
+        "changes": {
+            "疾病别名": {"type": "changed", "old": "旧别名"},
+            "疾病大类": {"type": "added", "old": ""},
+            "治疗方案": {"type": "changed", "old": "旧方案"},
+            "治疗药品名称": {"type": "removed", "old": "旧药"},
+        },
+    }
+    normalized = disease_routes._normalize_refresh_changes(legacy)
+    assert normalized["core_fields"] == ["治疗方案"]
+    assert normalized["supplemented_fields"] == ["疾病别名"]
+    assert normalized["added_fields"] == ["疾病大类"]
+    assert normalized["removed_fields"] == ["治疗药品名称"]
+    assert normalized["statistics_changed"] is False
+    assert normalized["core_count"] == 1
