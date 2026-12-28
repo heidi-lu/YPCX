@@ -307,6 +307,41 @@
         .detail-backbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 16px 22px; }
         .detail-backbar .hint { color: #64748b; font-size: 13px; }
         .update-note { color: #b45309; font-size: 11px; line-height: 1.45; margin-top: 2px; }
+        .field-hint-mark {
+            display: inline-block; margin-left: 4px; width: 15px; height: 15px; line-height: 15px;
+            text-align: center; border-radius: 50%; background: #e0e7ff; color: #4338ca;
+            font-size: 10px; font-weight: 800; cursor: help; vertical-align: 1px;
+        }
+        .variant-block {
+            margin: 0 0 10px; padding: 10px 12px 10px 14px; border-left: 4px solid #3b82f6;
+            border-radius: 0 10px 10px 0; background: rgba(239, 246, 255, 0.55);
+        }
+        .variant-block:last-child { margin-bottom: 0; }
+        .variant-block.is-variant-updated { border-left-color: #ef4444; background: rgba(254, 242, 242, 0.92); }
+        .variant-title { font-size: 14px; font-weight: 800; color: #0f172a; margin-bottom: 4px; line-height: 1.6; }
+        .variant-block.is-variant-updated .variant-title { color: #b91c1c; }
+        .variant-body { color: #1e293b; line-height: 1.8; white-space: pre-wrap; word-break: break-word; }
+        .variant-block.is-variant-updated .variant-body { color: #b91c1c; }
+        .variant-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
+        .variant-meta .variant-links { margin-left: 0; }
+        .atlas-btn {
+            border: 1px solid #2563eb; background: linear-gradient(135deg, #eff6ff, #dbeafe); color: #1d4ed8;
+            font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 11px; cursor: pointer; line-height: 1.6;
+        }
+        .atlas-btn:hover { background: #bfdbfe; }
+        .drug-link { color: #1d4ed8; text-decoration: none; border-bottom: 1px dashed #93c5fd; padding: 0 1px; }
+        .drug-link:hover { color: #1e40af; border-bottom-color: #1e40af; }
+        .atlas-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 2px 10px; }
+        .atlas-toolbar-title { font-weight: 800; color: #0f172a; font-size: 15px; }
+        .atlas-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .atlas-zoom-text { font-size: 13px; font-weight: 700; color: #1d4ed8; min-width: 48px; text-align: center; }
+        .atlas-open-link { color: #2563eb; font-size: 13px; text-decoration: none; margin-left: 6px; }
+        .atlas-scroll {
+            max-height: 72vh; overflow: auto; border-radius: 10px; border: 1px solid #dbeafe;
+            background: #fff; text-align: center; padding: 6px;
+        }
+        .atlas-img { max-width: none !important; height: auto; display: inline-block; vertical-align: top; }
+        .atlas-caption { margin-top: 8px; color: #64748b; font-size: 12px; line-height: 1.7; }
 
         @media (max-width: 1000px) {
             .field-grid { grid-template-columns: 1fr; }
@@ -387,7 +422,7 @@
     <div class="card" v-if="!detailMode">
         <div class="search-heading">
             <h2>疾病信息检索</h2>
-            <p>输入疾病名称，系统优先参考项目内置的官方指南/论文，并结合网上公开资料，按现有 48 个字段整理返回；疾病编码按内置的医保疾病编码字典匹配。检索结果可保存到疾病库或导出。</p>
+            <p>输入疾病名称，系统优先参考项目内置的官方指南/论文，并结合网上公开资料，按现有 {{ headers.length }} 个字段整理返回；疾病编码按内置的医保疾病编码字典匹配。检索结果可保存到疾病库或导出。</p>
         </div>
         <div class="input-row">
             <el-input v-model="diseaseName" class="disease-input" size="large" clearable
@@ -500,32 +535,62 @@
                 </template>
                 <div v-else class="field-grid">
                     <div v-for="header in section.headers" :key="header" class="field-item" :class="{ wide: isWide(header) }" :data-refresh-field="header">
-                        <div class="field-label">
-                            {{ header }}
+                        <div class="field-label" :title="fieldHint(header)">
+                            {{ header }}<span v-if="fieldHint(header)" class="field-hint-mark" :title="fieldHint(header)">?</span>
                         </div>
                         <div class="field-value">
                             <template v-if="hasVariants(header)">
-                                <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line" :class="{ 'is-variant-updated': !!variantUpdateFor(header, vi) }">
-                                    <span>{{ variant.text }}</span>
-                                    <span class="variant-links" v-if="variant.sources && variant.sources.length">
-                                        <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
-                                           :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
-                                           class="variant-source-link">来源 {{ sid }} ↗</a>
-                                        <span v-if="variantUpdateFor(header, vi)" class="variant-update-date">（{{ variantUpdateDateLabel(variantUpdateFor(header, vi)) }}）</span>
-                                    </span>
-                                </div>
+                                <template v-if="header === '疾病分型'">
+                                    <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-block" :class="{ 'is-variant-updated': !!variantUpdateFor(header, vi) }">
+                                        <div class="variant-title">{{ variantTitle(variant, vi) }}</div>
+                                        <div class="variant-body">{{ variant.text }}</div>
+                                        <div class="variant-meta">
+                                            <span class="variant-links" v-if="variant.sources && variant.sources.length">
+                                                <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
+                                                   :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
+                                                   class="variant-source-link">来源 {{ sid }} ↗</a>
+                                                <span v-if="variantUpdateFor(header, vi)" class="variant-update-date">（{{ variantUpdateDateLabel(variantUpdateFor(header, vi)) }}）</span>
+                                            </span>
+                                            <button v-if="atlasForVariant(header, variant, vi)" type="button" class="atlas-btn" @click="openAtlas(header, variant, vi)">疾病图谱</button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <template v-else>
+                                    <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line" :class="{ 'is-variant-updated': !!variantUpdateFor(header, vi) }">
+                                        <span>{{ variant.text }}</span>
+                                        <span class="variant-links" v-if="variant.sources && variant.sources.length">
+                                            <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
+                                               :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
+                                               class="variant-source-link">来源 {{ sid }} ↗</a>
+                                            <span v-if="variantUpdateFor(header, vi)" class="variant-update-date">（{{ variantUpdateDateLabel(variantUpdateFor(header, vi)) }}）</span>
+                                        </span>
+                                    </div>
+                                </template>
                             </template>
                             <template v-else>
-                                {{ valueText(header) }}
-                                <span v-if="header === '疾病编码' && result.code_match" class="code-note"
-                                      :title="codeMatchTip()">
-                                    · {{ result.code_match.name }} · 医保编码库
-                                </span>
-                                <span v-else-if="header === '疾病编码' && !result.code_match && !detailMode" class="code-note miss">· 未匹配到医保编码</span>
-                                <span class="field-cites" v-if="citationsFor(header).length">
-                                    <span class="cite-label">来源</span>
-                                    <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
-                                </span>
+                                <template v-if="header === '治疗药品名称' && treatmentDrugNames(header).length">
+                                    <span class="drug-links">
+                                        <a v-for="(drug, di) in treatmentDrugNames(header)" :key="di" :href="drugSearchUrl(drug)"
+                                           target="_blank" rel="noopener noreferrer" class="drug-link"
+                                           :title="'在药品页查看/检索：' + drug">{{ drug }}</a>
+                                    </span>
+                                    <span class="field-cites" v-if="citationsFor(header).length">
+                                        <span class="cite-label">来源</span>
+                                        <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
+                                    </span>
+                                </template>
+                                <template v-else>
+                                    {{ valueText(header) }}
+                                    <span v-if="header === '疾病编码' && result.code_match" class="code-note"
+                                          :title="codeMatchTip()">
+                                        · {{ result.code_match.name }} · 医保编码库
+                                    </span>
+                                    <span v-else-if="header === '疾病编码' && !result.code_match && !detailMode" class="code-note miss">· 未匹配到医保编码</span>
+                                    <span class="field-cites" v-if="citationsFor(header).length">
+                                        <span class="cite-label">来源</span>
+                                        <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
+                                    </span>
+                                </template>
                             </template>
                         </div>
                     </div>
@@ -610,6 +675,25 @@
             <div class="footer">共 {{ total }} 条</div>
         </div>
     </template>
+
+    <el-dialog v-model="atlasVisible" :title="atlasInfo ? atlasInfo.dialogTitle : '疾病图谱'" width="92%" top="4vh" append-to-body>
+        <template v-if="atlasInfo">
+            <div class="atlas-toolbar">
+                <div class="atlas-toolbar-title">{{ atlasInfo.title }}</div>
+                <div class="atlas-toolbar-actions">
+                    <el-button size="small" :disabled="atlasZoom <= 100" @click="zoomAtlas(-20)">− 缩小</el-button>
+                    <span class="atlas-zoom-text">{{ atlasZoom }}%</span>
+                    <el-button size="small" :disabled="atlasZoom >= 300" @click="zoomAtlas(20)">＋ 放大</el-button>
+                    <el-button size="small" @click="resetAtlasZoom">100%</el-button>
+                    <a :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
+                </div>
+            </div>
+            <div class="atlas-scroll">
+                <img :src="atlasInfo.imageUrl" :alt="atlasInfo.title" :style="{ width: atlasZoom + '%' }" class="atlas-img">
+            </div>
+            <div class="atlas-caption">{{ atlasInfo.caption }}</div>
+        </template>
+    </el-dialog>
 </div>
 
 <script src="https://unpkg.com/vue@3.3.13/dist/vue.global.js"></script>
@@ -624,7 +708,7 @@
         "疾病大类", "疾病简介",
         "药品申报信息中提及疾病信息1", "药品申报信息中提及疾病信息2", "药品申报信息中提及疾病信息3",
         "疾病分期", "疾病分型", "分型占比", "疾病症状", "主要接诊科室", "常见合并症",
-        "疾病确诊方式", "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源",
+        "疾病确诊方式", "确诊所需设备/检查", "患者就诊旅程",
         "优先就诊医院类型", "是否存在特定机构开展",
         "特定机构说明/备注", "高发人群/年龄", "高发地区/省份", "高发季节", "主要治疗方式",
         "治疗方案", "治疗药品名称", "治疗手术名称", "治疗周期", "就诊频率", "预防/随访",
@@ -649,11 +733,11 @@
         },
         {
             title: "分型与诊断",
-            headers: ["疾病分期", "疾病分型", "分型占比", "疾病症状", "主要接诊科室", "常见合并症", "疾病确诊方式", "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源"]
+            headers: ["疾病分期", "疾病分型", "分型占比", "疾病症状", "主要接诊科室", "常见合并症", "疾病确诊方式", "确诊所需设备/检查"]
         },
         {
             title: "就诊与人群特征",
-            headers: ["优先就诊医院类型", "是否存在特定机构开展", "特定机构说明/备注", "高发人群/年龄", "高发地区/省份", "高发季节"]
+            headers: ["患者就诊旅程", "优先就诊医院类型", "是否存在特定机构开展", "特定机构说明/备注", "高发人群/年龄", "高发地区/省份", "高发季节"]
         },
         {
             title: "治疗与随访",
@@ -673,7 +757,7 @@
     const WIDE_FIELDS = [
         "疾病简介", "药品申报信息中提及疾病信息1", "药品申报信息中提及疾病信息2", "药品申报信息中提及疾病信息3",
         "疾病分期", "疾病分型", "分型占比", "疾病症状", "常见合并症", "疾病确诊方式",
-        "确诊所需设备/检查", "患者分层就诊原因", "患者分层就诊原因来源", "优先就诊医院类型",
+        "确诊所需设备/检查", "患者就诊旅程", "优先就诊医院类型",
         "特定机构说明/备注", "主要治疗方式",
         "治疗方案", "治疗药品名称", "治疗手术名称", "预防/随访", "备注"
     ];
@@ -683,7 +767,7 @@
         "英文缩写": 120, "疾病大类": 150, "疾病简介": 240, "疾病分期": 180, "疾病分型": 180, "分型占比": 200,
         "药品申报信息中提及疾病信息1": 320, "药品申报信息中提及疾病信息2": 320, "药品申报信息中提及疾病信息3": 320,
         "疾病症状": 200, "主要接诊科室": 150, "常见合并症": 200, "疾病确诊方式": 200, "确诊所需设备/检查": 240,
-        "患者分层就诊原因": 220, "患者分层就诊原因来源": 220, "优先就诊医院类型": 220,
+        "患者就诊旅程": 320, "优先就诊医院类型": 220,
         "是否存在特定机构开展": 150,
         "特定机构说明/备注": 220, "高发人群/年龄": 180, "高发地区/省份": 180, "高发季节": 150,
         "主要治疗方式": 220, "治疗方案": 320, "治疗药品名称": 220, "治疗手术名称": 220,
@@ -694,6 +778,45 @@
         "审核状态": 100, "更新时间": 160, "备注": 200,
     };
     const columnWidth = (header) => COLUMN_WIDTHS[header] || 160;
+    const FIELD_HINTS = {
+        "确诊所需设备/检查": "确诊该疾病所需的关键设备或检查项目",
+        "患者就诊旅程": "按医院等级列出患者的确诊、治疗、随访路径，例如：三级医院：确诊→手术→随访；二级医院：随访",
+        "优先就诊医院类型": "能完成确诊/治疗的医院等级或类型；如只有三级医院具备某设备，就写三级医院",
+        "是否存在特定机构开展": "是否只能在具备特定设备或资质的特定机构开展（是/否/空）",
+        "特定机构说明/备注": "写明必须的设备、资质、医院等级限制等"
+    };
+    const ATLAS_REGISTRY = [
+        {
+            key: "breast_pathology",
+            diseaseName: "乳腺癌",
+            title: "病理学分型图谱",
+            dialogTitle: "疾病图谱 · 病理学分型（S9）",
+            imageUrl: "/disease-atlas-assets/breast_pathology.png",
+            pageUrl: "/disease-atlas/breast_pathology",
+            match: (title, text) => /病理|组织学/.test(title) || /非浸润性癌|浸润性特殊癌|浸润性非特殊癌/.test(text),
+            caption: "按 D0003「疾病分型」中 S9 来源制作，放大可查看各类包含类型与特点。"
+        },
+        {
+            key: "breast_precision",
+            diseaseName: "乳腺癌",
+            title: "精准分子分型图谱",
+            dialogTitle: "疾病图谱 · 精准分子分型（S1）",
+            imageUrl: "/disease-atlas-assets/breast_precision.png",
+            pageUrl: "/disease-atlas/breast_precision",
+            match: (title, text) => /TNBC|SNF|复旦|精准/.test(title) || /TNBC|SNF|复旦/.test(text),
+            caption: "按 D0003「疾病分型」第 3 个变体的来源 S1（2027 版指南第 71–72 页）制作。"
+        },
+        {
+            key: "breast_molecular",
+            diseaseName: "乳腺癌",
+            title: "分子分型图谱",
+            dialogTitle: "疾病图谱 · 分子分型（S14）",
+            imageUrl: "/disease-atlas-assets/breast_molecular.png",
+            pageUrl: "/disease-atlas/breast_molecular",
+            match: (title, text) => /ER|PR|HER2|Ki-?67|管腔|分子亚型|分子分型/i.test(title + " " + text),
+            caption: "按 D0003「疾病分型」中 S14 来源制作；占比为来源概数，Ki-67 原页符号矛盾已在图中标注待核验。"
+        }
+    ];
 
     let csrfToken = "";
     const rawFetch = window.fetch.bind(window);
@@ -756,6 +879,9 @@
             const updatingId = ref("");
             const selectedRows = ref([]);
             const fileInput = ref(null);
+            const atlasVisible = ref(false);
+            const atlasInfo = ref(null);
+            const atlasZoom = ref(100);
             let elapsedTimer = null;
 
             const stopTimer = () => {
@@ -963,6 +1089,49 @@
                 "user_link": "链接资料",
                 "web_search": "网上检索"
             }[kind] || "参考资料");
+            const fieldHint = (header) => FIELD_HINTS[header] || "";
+            const variantTitle = (variant, index) => {
+                const own = String((variant && variant.title) || "").trim();
+                if (own) return own;
+                const text = String((variant && variant.text) || "");
+                if (/非浸润性癌|浸润性特殊癌|浸润性非特殊癌|病理分型/.test(text)) return "病理学分型";
+                if (/TNBC|SNF|复旦分型/.test(text)) return "精准分子分型（TNBC/SNF）";
+                if (/ER|PR|HER2|Ki-?67|管腔/i.test(text)) return "分子分型（ER/PR/HER2/Ki-67）";
+                if (/组织学/.test(text)) return "组织学分型";
+                return `分型 ${index + 1}`;
+            };
+            const atlasForVariant = (header, variant, index) => {
+                if (header !== "疾病分型" || !result.value) return null;
+                const name = String(result.value.disease_name || (result.value.fields && result.value.fields["疾病名称"]) || "").replace(/\s+/g, "");
+                if (!name) return null;
+                const title = variantTitle(variant, index);
+                const text = String((variant && variant.text) || "");
+                for (const item of ATLAS_REGISTRY) {
+                    if (item.diseaseName === name && item.match(title, text)) return item;
+                }
+                return null;
+            };
+            const openAtlas = (header, variant, index) => {
+                const atlas = atlasForVariant(header, variant, index);
+                if (!atlas) return;
+                atlasInfo.value = { ...atlas, title: `${variantTitle(variant, index)} · ${atlas.title}` };
+                atlasZoom.value = 100;
+                atlasVisible.value = true;
+            };
+            const zoomAtlas = (delta) => {
+                atlasZoom.value = Math.max(100, Math.min(300, atlasZoom.value + Number(delta || 0)));
+            };
+            const resetAtlasZoom = () => { atlasZoom.value = 100; };
+            const splitDrugNames = (text) => String(text ?? "")
+                .split(/[;；、,，\r\n]+/)
+                .map((item) => item.trim())
+                .filter(Boolean);
+            const treatmentDrugNames = (header) => {
+                if (!result.value) return [];
+                const value = result.value.fields ? result.value.fields[header] : "";
+                return splitDrugNames(cleanSourceLabels(value));
+            };
+            const drugSearchUrl = (name) => `/index.html?drug=${encodeURIComponent(String(name || "").trim())}&auto=1`;
 
             const triggerDownload = (blob, filename) => {
                 const link = document.createElement("a");
@@ -1086,8 +1255,9 @@
                 for (const header of HEADERS) fields[header] = data[header] === null || data[header] === undefined ? "" : data[header];
                 const snapshot = data.display_snapshot && typeof data.display_snapshot === "object" ? data.display_snapshot : null;
                 if (!snapshot) {
-                    // 旧记录没有展示快照：只用已保存的 48 个字段做简化展示，不报错。
+                    // 旧记录没有展示快照：只用已保存的字段做简化展示，不报错。
                     return {
+                        disease_name: fields["疾病名称"] || data.disease_name || "",
                         fields,
                         field_sources: {},
                         field_variants: {},
@@ -1106,6 +1276,7 @@
                 }
                 return {
                     ...snapshot,
+                    disease_name: fields["疾病名称"] || snapshot.disease_name || data.disease_name || "",
                     fields,
                     field_sources: snapshot.field_sources || {},
                     field_variants: snapshot.field_variants || {},
@@ -1190,7 +1361,7 @@
                         ElMessage.success("更新成功：本次无可核实的来源级更新");
                     }
                     setTimeout(() => {
-                        const first = document.querySelector(".refresh-banner, .variant-line.is-variant-updated");
+                        const first = document.querySelector(".refresh-banner, .variant-line.is-variant-updated, .variant-block.is-variant-updated");
                         if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
                     }, 150);
                 } catch (error) {
@@ -1285,7 +1456,15 @@
             };
 
             onMounted(async () => {
-                await initAuth();
+                if (!(await initAuth())) return;
+                const params = new URLSearchParams(window.location.search);
+                const name = (params.get("name") || params.get("disease") || "").trim();
+                if (name) {
+                    diseaseName.value = name;
+                    if (params.get("auto") !== "0") {
+                        await searchDisease();
+                    }
+                }
             });
             onBeforeUnmount(stopTimer);
 
@@ -1305,6 +1484,8 @@
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
                 refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
                 refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
+                fieldHint, variantTitle, atlasForVariant, openAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom,
+                treatmentDrugNames, drugSearchUrl,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
                 openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
                 handleSelectionChange,

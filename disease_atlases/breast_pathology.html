@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>树状图｜乳腺癌病理学分型（S9）</title>
+<style>
+  :root{
+    --ink:#172b42; --muted:#5c6e82;
+    --c0:#1f62d6; --c0-soft:#eef5ff; --c0-line:#c7dbf8;
+    --c1:#b42318; --c1-soft:#fff3ef; --c1-line:#f3c9bd;
+    --c2:#0f7c78; --c2-soft:#e9f7f5; --c2-line:#bfe5e0;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif; color:var(--ink);
+    background:radial-gradient(1100px 560px at 0% 0%, #e7f0ff 0%, transparent 55%),
+               radial-gradient(900px 560px at 100% 100%, #fdece4 0%, transparent 52%), #f6f9fd;}
+  .page{width:1840px; padding:48px 56px 40px; margin:0 auto;}
+  header{display:flex; justify-content:space-between; align-items:flex-end; gap:28px; margin-bottom:20px;}
+  .eyebrow{display:inline-flex; align-items:center; gap:10px; background:#1d2e48; color:#fff; padding:7px 16px; border-radius:999px;
+    font-size:19px; font-weight:700; letter-spacing:1px; margin-bottom:13px;}
+  .eyebrow .dot{width:9px; height:9px; border-radius:50%; background:#ffcd6b; display:inline-block;}
+  h1{margin:0 0 7px; font-size:48px; letter-spacing:1px; line-height:1.2;}
+  .subtitle{margin:0; color:var(--muted); font-size:21px;}
+  .source-badge{text-align:right; color:var(--muted); font-size:17px; line-height:1.7; max-width:600px;}
+  .source-badge b{color:var(--ink); font-size:19px;}
+  .s-tag{display:inline-block; background:#1f62d6; color:#fff; font-weight:700; font-size:15px; padding:2px 9px; border-radius:7px; margin-right:6px; vertical-align:1px;}
+  .reading{display:inline-flex; align-items:center; gap:8px; margin:0 0 22px; padding:7px 14px; background:#fff; border:1px solid #d5e1f0;
+    border-radius:999px; font-size:16.5px; color:var(--muted);}
+  .reading b{color:var(--ink);}
+
+  .diagram{position:relative; display:flex; align-items:center; gap:60px; padding:6px 4px;}
+  #lines{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; overflow:visible;}
+  .root-col{position:relative; z-index:1; width:260px; flex:none;}
+  .root{background:linear-gradient(140deg,#1d2e48,#2b4569); color:#fff; border-radius:22px; padding:26px 22px; text-align:center;
+    box-shadow:0 14px 34px rgba(29,46,72,.24);}
+  .root .r1{font-size:40px; font-weight:800; letter-spacing:2px; line-height:1.1;}
+  .root .r2{font-size:22px; font-weight:700; margin-top:8px;}
+  .root .r3{margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,.22); font-size:17px; line-height:1.6; opacity:.92;}
+
+  .branches{position:relative; z-index:1; flex:1; display:flex; flex-direction:column; gap:22px;}
+  .branch{display:flex; align-items:center; gap:46px;}
+  .branch.b0{--cc:var(--c0); --cs:var(--c0-soft); --cl:var(--c0-line);}
+  .branch.b1{--cc:var(--c1); --cs:var(--c1-soft); --cl:var(--c1-line);}
+  .branch.b2{--cc:var(--c2); --cs:var(--c2-soft); --cl:var(--c2-line);}
+
+  .subtype{position:relative; z-index:2; width:340px; flex:none; background:#fff; border:2px solid var(--cc); border-radius:18px;
+    padding:16px 18px; box-shadow:0 6px 18px rgba(23,43,66,.07);}
+  .subtype .top{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+  .subtype .name{font-size:26px; font-weight:800; color:var(--cc); letter-spacing:.5px;}
+  .subtype .pct{flex:none; background:var(--cc); color:#fff; font-size:18px; font-weight:800; border-radius:999px; padding:4px 12px; white-space:nowrap;}
+  .subtype .hint{margin-top:9px; font-size:15px; color:var(--muted); font-weight:600; letter-spacing:.2px; line-height:1.5;}
+
+  .leaves{flex:1; min-width:0; display:flex; flex-direction:column; gap:10px;}
+  .leaf{position:relative; z-index:2; background:#fff; border:1px solid var(--cl); border-left:5px solid var(--cc); border-radius:14px;
+    padding:10px 16px 12px;}
+  .leaf .lab{display:inline-block; font-size:14px; font-weight:800; color:var(--cc); background:var(--cs); padding:2px 9px; border-radius:7px;
+    margin-bottom:6px; letter-spacing:.5px;}
+  .leaf .val{font-size:18px; line-height:1.62; color:var(--ink);}
+  .leaf .val .sep{color:#b7c3d2; margin:0 7px;}
+  .hl{display:inline-block; margin:0 4px; font-size:14px; font-weight:800; color:#8a4a08; background:#fff3df; border:1px solid #f0d0a1;
+    border-radius:6px; padding:1px 7px; vertical-align:1px; white-space:nowrap;}
+
+  footer{margin-top:26px; padding-top:14px; border-top:1px solid #d7e2ef; font-size:15.5px; color:var(--muted); line-height:1.65;}
+  footer .row{display:flex; flex-wrap:wrap; gap:6px 18px;}
+  footer b{color:var(--ink);}
+  footer .url{font-family:Consolas,"Microsoft YaHei",monospace; font-size:14px;}
+  footer .disc{margin-top:5px;}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <div class="eyebrow"><span class="dot"></span>疾病图谱 · 树状图</div>
+      <h1>乳腺癌 · 病理学分型树</h1>
+      <p class="subtitle">目前国内多采用的病理分型（S9 来源）</p>
+    </div>
+    <div class="source-badge">
+      <div><b>分型来源</b></div>
+      <div><span class="s-tag">S9</span>中国医药信息查询平台《乳腺癌的病因_乳腺癌的症状_乳腺癌怎么治疗_乳腺癌的注意事项》</div>
+      <div>读取日期 2026-12-28（该来源未标发布日期）</div>
+    </div>
+  </header>
+
+  <div class="reading"><b>读图：</b>左（总分类）→ 中（3 大类）→ 右（各类的包含类型与特点）</div>
+
+  <div class="diagram" id="diagram">
+    <svg id="lines"></svg>
+
+    <div class="root-col">
+      <div class="root" id="root">
+        <div class="r1">乳腺癌</div>
+        <div class="r2">病理学分型</div>
+        <div class="r3">目前国内多采用<br>3 大类</div>
+      </div>
+    </div>
+
+    <div class="branches">
+
+      <div class="branch b0">
+        <div class="subtype">
+          <div class="top"><span class="name">非浸润性癌</span><span class="pct">属早期</span></div>
+          <div class="hint">导管内癌 · 小叶原位癌 · 乳头湿疹样乳腺癌</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf">
+            <span class="lab">包含类型</span>
+            <div class="val">导管内癌（癌细胞未突破导管壁基底膜）<span class="sep">·</span>小叶原位癌（癌细胞未突破末梢乳管或腺泡基底膜）<span class="sep">·</span>乳头湿疹样乳腺癌（伴发浸润性癌者不在此列）</div>
+          </div>
+          <div class="leaf">
+            <span class="lab">特点</span>
+            <div class="val">此型属早期，预后较好</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="branch b1">
+        <div class="subtype">
+          <div class="top"><span class="name">浸润性癌</span><span class="pct">最常见</span></div>
+          <div class="hint">浸润性特殊癌 + 浸润性非特殊癌</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf">
+            <span class="lab">浸润性特殊癌</span>
+            <div class="val">乳头状癌<span class="sep">·</span>髓样癌（伴大量淋巴细胞浸润）<span class="sep">·</span>小管癌（高分化腺癌）<span class="sep">·</span>腺样囊性癌<span class="sep">·</span>黏液腺癌<span class="sep">·</span>大汗腺样癌<span class="sep">·</span>鳞状细胞癌等</div>
+          </div>
+          <div class="leaf">
+            <span class="lab">浸润性非特殊癌</span>
+            <div class="val">浸润性小叶癌<span class="sep">·</span>浸润性导管癌<span class="sep">·</span>硬癌<span class="sep">·</span>髓样癌（无大量淋巴细胞浸润）<span class="sep">·</span>单纯癌<span class="sep">·</span>腺癌等；<span class="hl">此型最常见 · 约占80%</span>，判断预后尚需结合其他因素</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="branch b2">
+        <div class="subtype">
+          <div class="top"><span class="name">其他罕见癌</span><span class="pct">少见</span></div>
+          <div class="hint">来源未再细分</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf">
+            <span class="lab">来源说明</span>
+            <div class="val">S9 将其与上述两类并列为第 3 类，未再列举具体亚型</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer>
+    <div class="row">
+      <span><b>S9 来源：</b>中国医药信息查询平台《乳腺癌的病因_乳腺癌的症状_乳腺癌怎么治疗_乳腺癌的注意事项》<span class="url">https://www.dayi.org.cn/disease/1118407?theme=dark</span>（读取日期 2026-12-28）</span>
+    </div>
+    <div class="disc">注：本图严格按 D0003「疾病分型」中 S9 这一种分型来源制作，只呈现该来源的病理学分型内容；80% 指“浸润性非特殊癌”在乳腺癌中所占比例，不是全部浸润性癌。内容为结构化示意，不替代医生诊断。</div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  const COLORS=['#1f62d6','#b42318','#0f7c78'];
+  function addPath(svg,x1,y1,x2,y2,color){
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    const mx=(x1+x2)/2;
+    p.setAttribute('d','M '+x1.toFixed(1)+' '+y1.toFixed(1)+' C '+mx.toFixed(1)+' '+y1.toFixed(1)+', '+mx.toFixed(1)+' '+y2.toFixed(1)+', '+x2.toFixed(1)+' '+y2.toFixed(1));
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke',color);
+    p.setAttribute('stroke-width','2.6');
+    p.setAttribute('stroke-opacity','0.55');
+    p.setAttribute('stroke-linecap','round');
+    svg.appendChild(p);
+  }
+  function draw(){
+    const svg=document.getElementById('lines');
+    const dia=document.getElementById('diagram');
+    const r=dia.getBoundingClientRect();
+    svg.setAttribute('viewBox','0 0 '+r.width+' '+r.height);
+    svg.setAttribute('width',r.width);
+    svg.setAttribute('height',r.height);
+    Array.from(svg.children).forEach(function(c){c.remove();});
+    const root=document.getElementById('root').getBoundingClientRect();
+    const rx=root.right-r.left, ry=root.top-r.top+root.height/2;
+    const branches=document.querySelectorAll('.branch');
+    branches.forEach(function(branch,i){
+      const sub=branch.querySelector('.subtype').getBoundingClientRect();
+      const sx=sub.left-r.left, sy=sub.top-r.top+sub.height/2;
+      addPath(svg,rx,ry,sx,sy,COLORS[i]||'#8899aa');
+      const sr=sub.right-r.left;
+      branch.querySelectorAll('.leaf').forEach(function(leaf){
+        const lr=leaf.getBoundingClientRect();
+        addPath(svg,sr,sy,lr.left-r.left,lr.top-r.top+lr.height/2,COLORS[i]||'#8899aa');
+      });
+    });
+  }
+  window.addEventListener('load',function(){
+    draw();
+    if(document.fonts&&document.fonts.ready){document.fonts.ready.then(draw);}
+  });
+  window.addEventListener('resize',draw);
+})();
+</script>
+</body>
+</html>

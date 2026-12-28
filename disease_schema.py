@@ -30,8 +30,7 @@ HEADERS = [
     "常见合并症",
     "疾病确诊方式",
     "确诊所需设备/检查",
-    "患者分层就诊原因",
-    "患者分层就诊原因来源",
+    "患者就诊旅程",
     "优先就诊医院类型",
     "是否存在特定机构开展",
     "特定机构说明/备注",
@@ -97,8 +96,7 @@ FIELD_ATTRS = {
     "常见合并症": "comorbidities",
     "疾病确诊方式": "diagnosis",
     "确诊所需设备/检查": "diagnostic_equipment",
-    "患者分层就诊原因": "visit_reasons",
-    "患者分层就诊原因来源": "visit_reason_source",
+    "患者就诊旅程": "patient_journey",
     "优先就诊医院类型": "preferred_hospital_types",
     "是否存在特定机构开展": "has_special_institution",
     "特定机构说明/备注": "special_institution_note",
@@ -335,7 +333,7 @@ def format_count_value(value, unit: str = "人") -> str:
 
 
 def to_dict(row: Disease) -> dict:
-    """按最终表头顺序返回 48 个业务字段；人数类数值带单位后缀。"""
+    """按最终表头顺序返回全部业务字段；人数类数值带单位后缀。"""
     result = {}
     for header in HEADERS:
         attr = FIELD_ATTRS[header]

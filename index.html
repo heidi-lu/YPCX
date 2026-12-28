@@ -113,6 +113,8 @@
         .indication-full-cell { white-space: pre-wrap; word-break: break-word; line-height: 1.5; font-size: 12px; color: #475569; }
         .full-text-link { display: inline-block; margin-top: 4px; color: #2563eb; font-size: 12px; cursor: pointer; text-decoration: underline; }
         .link-btn { color: #2563eb; text-decoration: none; font-weight: 500; }
+        .disease-link { color: #1d4ed8; text-decoration: none; border-bottom: 1px dashed #93c5fd; font-weight: 500; }
+        .disease-link:hover { color: #1e40af; border-bottom-color: #1e40af; }
         /* 数据来源说明：上市时间缺失时的小字提示 */
         .data-note { display: inline-block; color: #b45309; font-size: 12px; line-height: 1.4; }
 
@@ -392,6 +394,14 @@
             if (unsafe === null || unsafe === undefined) return "";
             return String(unsafe).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
         }
+        function diseasePageUrl(name) {
+            return `/disease.html?name=${encodeURIComponent(String(name || "").trim())}&auto=1`;
+        }
+        function indicationLinkFormatter(cell) {
+            const val = String(cell.getValue() || "").trim();
+            if (!val) return "";
+            return `<a href="${escapeHtml(diseasePageUrl(val))}" target="_blank" rel="noopener noreferrer" class="disease-link" title="打开疾病页；疾病库没有会自动检索：${escapeHtml(val)}">${escapeHtml(val)}</a>`;
+        }
 
         // 药品上市时间：有日期显示日期（网搜来的日期带数据来源说明）
         function approvalDateNoteFormatter(cell) {
@@ -414,8 +424,12 @@
             const row = cell.getRow().getData() || {};
             const note = String(row.data_note || "").trim();
             const tag = note.startsWith("参考") ? `<span class="data-note">（${escapeHtml(note)}）</span>` : "";
-            if (!val) return tag;
-            return `<div class="indication-full-cell">${escapeHtml(val)}${tag}</div>`;
+            const linkedName = String(row.indication_short || row.indication_subtype || "").trim();
+            const link = linkedName
+                ? ` <a href="${escapeHtml(diseasePageUrl(linkedName))}" target="_blank" rel="noopener noreferrer" class="disease-link" title="打开疾病页；疾病库没有会自动检索：${escapeHtml(linkedName)}">疾病页 ↗</a>`
+                : "";
+            if (!val) return tag + link;
+            return `<div class="indication-full-cell">${escapeHtml(val)}${tag}${link}</div>`;
         }
 
         function linkFormatter(cell) {
@@ -604,8 +618,8 @@
                     { title: "厂家", field: "manufacturer", width: 200 },
                     { title: "国产/进口", field: "origin_region", width: 100 },
                     { title: "原研/改良/仿制", field: "origin_type", width: 140 },
-                    { title: "适应症简称", field: "indication_short", width: 145 },
-                    { title: "适应症分型", field: "indication_subtype", width: 195 },
+                    { title: "适应症简称", field: "indication_short", width: 145, formatter: indicationLinkFormatter },
+                    { title: "适应症分型", field: "indication_subtype", width: 195, formatter: indicationLinkFormatter },
                     { title: "获批国家", field: "approval_country", width: 100 },
                     { title: "药品上市时间", field: "china_approval_date", width: 190, formatter: approvalDateNoteFormatter },
                     { title: "适应症全称", field: "indication_full", width: 290, formatter: indicationFullFormatter },
@@ -1207,7 +1221,17 @@
                     });
                     
                     table.on("tableBuilt", function() { table.redraw(); });
-                    fetchHistory(true);
+                    await fetchHistory(true);
+                    const params = new URLSearchParams(window.location.search);
+                    const drugParam = (params.get("drug") || params.get("name") || "").trim();
+                    if (drugParam) {
+                        if (addDrug(drugParam)) {
+                            await handleSearch();
+                        } else {
+                            inputValue.value = drugParam;
+                            ElMessage.warning(`「${drugParam}」无法自动检索，请确认药品名称后手动查询`);
+                        }
+                    }
                 });
 
                 return {

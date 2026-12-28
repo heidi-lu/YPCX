@@ -68,6 +68,10 @@
         .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
         .footer-note { color: #64748b; font-size: 12px; text-align: center; margin: 8px 0 20px; line-height: 1.8; }
         .hidden { display: none !important; }
+        .metric-note { margin-top: 10px; color: #64748b; font-size: 12px; line-height: 1.8; }
+        .metric-note b { color: #334155; }
+        .rate-good { color: #047857; font-weight: 800; }
+        .period-label { font-weight: 700; color: #1e3a8a; }
     </style>
 </head>
 <body>
@@ -89,16 +93,19 @@
     </div>
 
     <div class="card">
-        <h2>近 7 天趋势</h2>
-        <div class="table-wrap">
+        <h2>使用情况 <span class="muted">近 7 天 / 近一个月 / 近半年，按日历日滑动窗口（含今天）</span></h2>
+        <div class="table-wrap" style="max-height:none">
             <table>
                 <thead><tr>
-                    <th>日期</th><th>使用人数</th><th>查询</th><th>药品查询</th><th>疾病查询</th>
-                    <th>修改</th><th>入库</th><th>删除</th><th>报错</th><th>API 调用</th><th>费用</th>
-                    <th>次均药品费用</th><th>次均疾病费用</th>
+                    <th style="width:220px">指标</th><th>近 7 天</th><th>近一个月</th><th>近半年</th>
                 </tr></thead>
-                <tbody id="dailyBody"><tr><td colspan="13">加载中…</td></tr></tbody>
+                <tbody id="periodBody"><tr><td colspan="4">加载中…</td></tr></tbody>
             </table>
+        </div>
+        <div class="metric-note">
+            <b>口径说明：</b>人工修率 = 区间内人工修改的业务字段数（按“记录+字段”去重）÷ 区间内入库记录的非空业务字段数；
+            准确率 = 1 − 人工修率。当前没有标准答案，这两个是基于审计日志的代理指标，只反映系统内留痕的人工改动；
+            状态、系统时间、疾病审核状态与备注等字段不计入，药品与疾病的修改/入库一并统计。
         </div>
     </div>
 
@@ -211,6 +218,10 @@ function averageMoney(value) {
     if (value === null || value === undefined || value === "") return "—";
     return "¥" + Number(value).toFixed(4);
 }
+function percent(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    return (Number(value) * 100).toFixed(2) + "%";
+}
 
 async function api(url, options = {}) {
     const opts = { ...options };
@@ -264,14 +275,32 @@ function renderStats(stats) {
     document.getElementById("metricCards").innerHTML = metrics.map(([label, value, cls]) =>
         `<div class="metric ${cls}"><div class="label">${label}</div><div class="value">${value}</div></div>`
     ).join("");
-    document.getElementById("dailyBody").innerHTML = (stats.daily || []).map(d => `
-        <tr>
-            <td>${escapeHtml(d.date)}</td><td>${d.active_users || 0}</td><td>${d.queries || 0}</td>
-            <td>${d.drug_queries || 0}</td><td>${d.disease_queries || 0}</td>
-            <td>${d.modifications || 0}</td><td>${d.approvals || 0}</td><td>${d.deletions || 0}</td>
-            <td>${d.errors || 0}</td><td>${d.api_calls || 0}</td><td>${money(d.cost_cny)}</td>
-            <td>${averageMoney(d.avg_drug_cost_cny)}</td><td>${averageMoney(d.avg_disease_cost_cny)}</td>
-        </tr>`).join("") || '<tr><td colspan="13">暂无数据</td></tr>';
+    const periods = Array.isArray(stats.periods) ? stats.periods : [];
+    const periodRows = [
+        ["使用人数", p => p.active_users || 0],
+        ["查询次数（药品 / 疾病）", p => `${p.queries || 0}（${p.drug_queries || 0} / ${p.disease_queries || 0}）`],
+        ["结果条数", p => p.results || 0],
+        ["人工修改次数", p => p.modifications || 0],
+        ["人工修改字段数", p => p.manual_edit_fields || 0],
+        ["入库记录数", p => p.approvals || 0],
+        ["入库字段数", p => p.approved_fields || 0],
+        ["删除记录数", p => p.deletions || 0],
+        ["报错次数", p => p.errors || 0],
+        ["API 调用（LLM / 搜索）", p => `${p.api_calls || 0}（${p.llm_calls || 0} / ${p.search_calls || 0}）`],
+        ["预估费用", p => money(p.cost_cny)],
+        ["次均药品费用", p => averageMoney(p.avg_drug_cost_cny)],
+        ["次均疾病费用", p => averageMoney(p.avg_disease_cost_cny)],
+        ["人工修率", p => percent(p.manual_correction_rate)],
+        ["准确率（1 − 人工修率）", p => percent(p.accuracy_rate)],
+    ];
+    document.getElementById("periodBody").innerHTML = periods.length
+        ? periodRows.map(([label, formatter]) => `<tr>
+            <td class="period-label">${label}</td>${periods.map(p => {
+                const text = formatter(p);
+                const cls = label.startsWith("准确率") && text !== "—" ? ' class="rate-good"' : "";
+                return `<td${cls}>${escapeHtml(text)}</td>`;
+            }).join("")}</tr>`).join("")
+        : '<tr><td colspan="4">暂无数据</td></tr>';
 
     document.getElementById("userStatsBody").innerHTML = (stats.per_user || []).map(u => `
         <tr>

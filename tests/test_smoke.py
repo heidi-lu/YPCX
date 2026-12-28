@@ -2423,7 +2423,15 @@ def test_admin_stats_and_audit(client):
     stats = client.get("/admin/stats?days=2")
     assert stats.status_code == 200, stats.text
     data = stats.json()
-    assert "today" in data and "daily" in data and "alerts" in data
+    assert "today" in data and "daily" in data and "periods" in data and "alerts" in data
+    assert [item["days"] for item in data["periods"]] == [7, 30, 180]
+    for period in data["periods"]:
+        for key in (
+            "active_users", "queries", "drug_queries", "disease_queries", "cost_cny",
+            "manual_edit_fields", "approved_fields", "approved_records",
+            "manual_correction_rate", "accuracy_rate",
+        ):
+            assert key in period
     for key in ("drug_queries", "disease_queries", "avg_drug_cost_cny", "avg_disease_cost_cny"):
         assert key in data["today"]
         assert key in data["daily"][0]

@@ -134,7 +134,7 @@ def test_run_disease_search_structures_fields_and_citations(monkeypatch):
     assert result["query"] == "哮喘"
     assert result["disease_name"] == "支气管哮喘"
     assert list(result["fields"]) == HEADERS
-    assert len(result["fields"]) == 48
+    assert len(result["fields"]) == len(HEADERS)
     assert "ICD-11编码" not in result["fields"]
     assert result["fields"]["疾病别名"] == "支气管哮喘；哮喘"
     assert result["fields"]["疾病症状"] == "喘息；气促"
@@ -256,7 +256,7 @@ def test_drug_pdf_info_fields_are_filled_from_pdf_sources(monkeypatch):
     monkeypatch.setattr(disease_search.llm_client, "chat", fake_chat)
     result = disease_search.run_disease_search("测试病")
 
-    assert len(result["fields"]) == len(HEADERS) == 48
+    assert len(result["fields"]) == len(HEADERS)
     assert result["fields"]["药品申报信息中提及疾病信息1"] == "测试疾病基本情况原文。"
     assert result["fields"]["药品申报信息中提及疾病信息2"] == ""
 
@@ -357,3 +357,36 @@ def test_guidelines_are_registered_in_guideline_library_not_disease_sources():
     assert guideline_ids.isdisjoint(source_ids)
     assert all(guideline["kind"] == "official_guideline" for guideline in guideline_library.GUIDELINES)
     assert all(source["kind"] != "official_guideline" for source in disease_sources.DISEASE_SOURCES)
+
+
+def test_field_variants_keep_optional_title():
+    variants = disease_search._normalise_field_variants(
+        {
+            "疾病分型": [
+                {"title": "病理学分型", "text": "非浸润性癌；浸润性癌", "sources": ["S1"]},
+                {"title": "分子分型", "text": "管腔A型；三阴性", "sources": ["S2"]},
+            ]
+        },
+        {"S1", "S2"},
+    )
+    assert [item["title"] for item in variants["疾病分型"]] == ["病理学分型", "分子分型"]
+    assert all(item["text"] and item["sources"] for item in variants["疾病分型"])
+
+
+def test_disease_prompt_mentions_patient_journey_and_classification_titles():
+    prompt = disease_search._build_messages("乳腺癌", [])[-1]["content"]
+    assert "患者就诊旅程" in prompt
+    assert "优先就诊医院类型" in prompt
+    assert "特定机构说明/备注" in prompt
+    assert "每个版本必须带 title 字段" in prompt
+
+
+def test_patient_journey_header_replaces_removed_visit_reason_fields():
+    from disease_schema import FIELD_ATTRS
+    import models
+
+    assert "患者就诊旅程" in HEADERS
+    assert "患者分层就诊原因" not in HEADERS
+    assert "患者分层就诊原因来源" not in HEADERS
+    assert FIELD_ATTRS["患者就诊旅程"] == "patient_journey"
+    assert hasattr(models.Disease, "patient_journey")

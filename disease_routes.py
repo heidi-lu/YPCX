@@ -575,7 +575,7 @@ def lookup_disease(
 
 @router.post("/diseases/search")
 async def search_disease(payload: dict, _user=Depends(require_user)):
-    """在线检索疾病信息（不写库）：内置官方资料 + 网上资料，由模型按 48 个字段整理。"""
+    """在线检索疾病信息（不写库）：内置官方资料 + 网上资料，由模型按当前表头整理。"""
     name = str(payload.get("disease_name") or payload.get("name") or payload.get("q") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="请输入疾病名称")

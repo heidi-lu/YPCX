@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>树状图｜乳腺癌精准分子分型（S1）</title>
+<style>
+  :root{
+    --ink:#172b42; --muted:#5c6e82;
+    --c0:#1f62d6; --c0-soft:#eef5ff; --c0-line:#c7dbf8;
+    --c1:#6a3fbf; --c1-soft:#f4efff; --c1-line:#dccff5;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif; color:var(--ink);
+    background:radial-gradient(1100px 560px at 0% 0%, #e7f0ff 0%, transparent 55%),
+               radial-gradient(900px 560px at 100% 100%, #f0e9ff 0%, transparent 52%), #f6f9fd;}
+  .page{width:1840px; padding:48px 56px 40px; margin:0 auto;}
+  header{display:flex; justify-content:space-between; align-items:flex-end; gap:28px; margin-bottom:20px;}
+  .eyebrow{display:inline-flex; align-items:center; gap:10px; background:#1d2e48; color:#fff; padding:7px 16px; border-radius:999px;
+    font-size:19px; font-weight:700; letter-spacing:1px; margin-bottom:13px;}
+  .eyebrow .dot{width:9px; height:9px; border-radius:50%; background:#ffcd6b; display:inline-block;}
+  h1{margin:0 0 7px; font-size:48px; letter-spacing:1px; line-height:1.2;}
+  .subtitle{margin:0; color:var(--muted); font-size:21px;}
+  .source-badge{text-align:right; color:var(--muted); font-size:17px; line-height:1.7; max-width:620px;}
+  .source-badge b{color:var(--ink); font-size:19px;}
+  .s-tag{display:inline-block; background:#1d2e48; color:#fff; font-weight:700; font-size:15px; padding:2px 9px; border-radius:7px; margin-right:6px; vertical-align:1px;}
+  .reading{display:inline-flex; align-items:center; gap:8px; margin:0 0 22px; padding:7px 14px; background:#fff; border:1px solid #d5e1f0;
+    border-radius:999px; font-size:16.5px; color:var(--muted);}
+  .reading b{color:var(--ink);}
+
+  .diagram{position:relative; display:flex; align-items:center; gap:60px; padding:6px 4px;}
+  #lines{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; overflow:visible;}
+  .root-col{position:relative; z-index:1; width:260px; flex:none;}
+  .root{background:linear-gradient(140deg,#1d2e48,#2b4569); color:#fff; border-radius:22px; padding:26px 22px; text-align:center;
+    box-shadow:0 14px 34px rgba(29,46,72,.24);}
+  .root .r1{font-size:40px; font-weight:800; letter-spacing:2px; line-height:1.1;}
+  .root .r2{font-size:22px; font-weight:700; margin-top:8px;}
+  .root .r3{margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,.22); font-size:17px; line-height:1.6; opacity:.92;}
+
+  .branches{position:relative; z-index:1; flex:1; display:flex; flex-direction:column; gap:26px;}
+  .branch{display:flex; align-items:center; gap:46px;}
+  .branch.b0{--cc:var(--c0); --cs:var(--c0-soft); --cl:var(--c0-line);}
+  .branch.b1{--cc:var(--c1); --cs:var(--c1-soft); --cl:var(--c1-line);}
+
+  .subtype{position:relative; z-index:2; width:340px; flex:none; background:#fff; border:2px solid var(--cc); border-radius:18px;
+    padding:16px 18px; box-shadow:0 6px 18px rgba(23,43,66,.07);}
+  .subtype .top{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+  .subtype .name{font-size:25px; font-weight:800; color:var(--cc); letter-spacing:.3px;}
+  .subtype .pct{flex:none; background:var(--cc); color:#fff; font-size:18px; font-weight:800; border-radius:999px; padding:4px 12px; white-space:nowrap;}
+  .subtype .hint{margin-top:9px; font-size:15px; color:var(--muted); font-weight:600; letter-spacing:.1px; line-height:1.5;}
+
+  .leaves{flex:1; min-width:0; display:flex; flex-direction:column; gap:10px;}
+  .leaf{position:relative; z-index:2; background:#fff; border:1px solid var(--cl); border-left:5px solid var(--cc); border-radius:14px;
+    padding:11px 16px; display:flex; align-items:center; gap:12px;}
+  .leaf .lab{flex:none; font-size:14px; font-weight:800; color:var(--cc); background:var(--cs); padding:3px 10px; border-radius:7px; letter-spacing:.5px;}
+  .leaf .val{font-size:19px; line-height:1.5; color:var(--ink); font-weight:600;}
+  .leaf .val b{font-weight:800;}
+
+  footer{margin-top:26px; padding-top:14px; border-top:1px solid #d7e2ef; font-size:15.5px; color:var(--muted); line-height:1.65;}
+  footer .row{display:flex; flex-wrap:wrap; gap:6px 18px;}
+  footer b{color:var(--ink);}
+  footer .disc{margin-top:5px;}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <div class="eyebrow"><span class="dot"></span>疾病图谱 · 树状图</div>
+      <h1>乳腺癌 · 精准分子分型树</h1>
+      <p class="subtitle">TNBC 复旦分型 + 腔面型乳腺癌 SNF 分子分型系统（S1 来源）</p>
+    </div>
+    <div class="source-badge">
+      <div><b>分型来源</b></div>
+      <div><span class="s-tag">S1</span>中国抗癌协会乳腺癌诊治指南与规范（2027年版）</div>
+      <div>中国癌症杂志 2026, 36(12): 1-102 · 第 71–72 页</div>
+    </div>
+  </header>
+
+  <div class="reading"><b>读图：</b>左（总分类）→ 中（两套精准分型系统）→ 右（各自 4 个亚型）</div>
+
+  <div class="diagram" id="diagram">
+    <svg id="lines"></svg>
+
+    <div class="root-col">
+      <div class="root" id="root">
+        <div class="r1">乳腺癌</div>
+        <div class="r2">精准分子分型</div>
+        <div class="r3">TNBC 分型<br>腔面型 SNF 分型</div>
+      </div>
+    </div>
+
+    <div class="branches">
+
+      <div class="branch b0">
+        <div class="subtype">
+          <div class="top"><span class="name">TNBC 分型</span><span class="pct">4 亚型</span></div>
+          <div class="hint">复旦分型 · 基于 AR、FOXC1、CD8、DCLK1 免疫组化染色区分</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf"><span class="lab">亚型</span><div class="val">基底样免疫抑制型（BLIS）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">免疫调节型（IM）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">腔面雄激素受体型（LAR）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">间充质样型（MES）</div></div>
+        </div>
+      </div>
+
+      <div class="branch b1">
+        <div class="subtype">
+          <div class="top"><span class="name">腔面型 SNF 分型</span><span class="pct">4 亚型</span></div>
+          <div class="hint">整合基因组、转录组、代谢组和蛋白组数据</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf"><span class="lab">亚型</span><div class="val">经典腔面型（SNF1）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">免疫调节型（SNF2）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">增殖型（SNF3）</div></div>
+          <div class="leaf"><span class="lab">亚型</span><div class="val">RTK 驱动型（SNF4）</div></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer>
+    <div class="row">
+      <span><b>S1 来源：</b>《中国抗癌协会乳腺癌诊治指南与规范（2027年版）》，中国癌症杂志 2026, 36(12): 1-102；DOI: 10.19401/j.cnki.1007-3639.2026.12.010；英文缩写与亚型全称见第 71–72 页</span>
+    </div>
+    <div class="disc">注：本图严格按 D0003「疾病分型」第 3 个变体的来源 S1 制作（该变体在疾病页原文只列“IM 亚型；LAR 亚型等”及 SNF1–4，四型全称取自 S1 指南第 71–72 页）；与前两张一致，均为按各自分型来源制作的结构化示意。</div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  const COLORS=['#1f62d6','#6a3fbf'];
+  function addPath(svg,x1,y1,x2,y2,color){
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    const mx=(x1+x2)/2;
+    p.setAttribute('d','M '+x1.toFixed(1)+' '+y1.toFixed(1)+' C '+mx.toFixed(1)+' '+y1.toFixed(1)+', '+mx.toFixed(1)+' '+y2.toFixed(1)+', '+x2.toFixed(1)+' '+y2.toFixed(1));
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke',color);
+    p.setAttribute('stroke-width','2.6');
+    p.setAttribute('stroke-opacity','0.55');
+    p.setAttribute('stroke-linecap','round');
+    svg.appendChild(p);
+  }
+  function draw(){
+    const svg=document.getElementById('lines');
+    const dia=document.getElementById('diagram');
+    const r=dia.getBoundingClientRect();
+    svg.setAttribute('viewBox','0 0 '+r.width+' '+r.height);
+    svg.setAttribute('width',r.width);
+    svg.setAttribute('height',r.height);
+    Array.from(svg.children).forEach(function(c){c.remove();});
+    const root=document.getElementById('root').getBoundingClientRect();
+    const rx=root.right-r.left, ry=root.top-r.top+root.height/2;
+    const branches=document.querySelectorAll('.branch');
+    branches.forEach(function(branch,i){
+      const sub=branch.querySelector('.subtype').getBoundingClientRect();
+      const sx=sub.left-r.left, sy=sub.top-r.top+sub.height/2;
+      addPath(svg,rx,ry,sx,sy,COLORS[i]||'#8899aa');
+      const sr=sub.right-r.left;
+      branch.querySelectorAll('.leaf').forEach(function(leaf){
+        const lr=leaf.getBoundingClientRect();
+        addPath(svg,sr,sy,lr.left-r.left,lr.top-r.top+lr.height/2,COLORS[i]||'#8899aa');
+      });
+    });
+  }
+  window.addEventListener('load',function(){
+    draw();
+    if(document.fonts&&document.fonts.ready){document.fonts.ready.then(draw);}
+  });
+  window.addEventListener('resize',draw);
+})();
+</script>
+</body>
+</html>

@@ -93,6 +93,26 @@ def page_disease():
     return _page_file("disease.html")
 
 
+@app.get("/disease-atlas/{atlas_key}", include_in_schema=False)
+def page_disease_atlas(atlas_key: str):
+    if not re.fullmatch(r"[a-z0-9_]{1,60}", atlas_key or ""):
+        raise HTTPException(status_code=404, detail="图谱不存在")
+    path = os.path.join(BASE_DIR, "disease_atlases", f"{atlas_key}.html")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="图谱不存在")
+    return FileResponse(path, media_type="text/html")
+
+
+@app.get("/disease-atlas-assets/{filename}", include_in_schema=False)
+def disease_atlas_asset(filename: str):
+    if not re.fullmatch(r"[a-z0-9_]{1,60}\.png", filename or ""):
+        raise HTTPException(status_code=404, detail="图谱不存在")
+    path = os.path.join(BASE_DIR, "disease_atlases", filename)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="图谱不存在")
+    return FileResponse(path, media_type="image/png")
+
+
 app.include_router(auth_router)
 app.include_router(disease_router)
 app.mount("/market-api", market_app)

@@ -62,6 +62,7 @@ def test_disease_crud_search_export_template(admin_client):
         "疾病症状": "头晕、头痛",
         "疾病确诊方式": "结合病史和检查",
         "确诊所需设备/检查": "血压计；心电图",
+        "患者就诊旅程": "三级医院：确诊→手术→随访；二级医院：随访",
         "优先就诊医院类型": "三级综合医院；心血管专科医院",
         "主要治疗方式": "药物治疗、生活方式干预",
         "治疗方案": "早期以生活方式干预和药物治疗为主",
@@ -84,6 +85,9 @@ def test_disease_crud_search_export_template(admin_client):
     assert created["疾病症状"] == "头晕；头痛"
     assert created["分型占比"] == "1型 60%；2型 40%"
     assert created["确诊所需设备/检查"] == "血压计；心电图"
+    assert created["患者就诊旅程"] == "三级医院：确诊→手术→随访；二级医院：随访"
+    assert "患者分层就诊原因" not in created
+    assert "患者分层就诊原因来源" not in created
     assert created["优先就诊医院类型"] == "三级综合医院；心血管专科医院"
     assert created["英文缩写"] == "HTN"
     assert "ICD-11编码" not in created

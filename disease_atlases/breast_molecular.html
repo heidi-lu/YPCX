@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>树状图｜乳腺癌分子分型（S14）</title>
+<style>
+  :root{
+    --ink:#172b42; --muted:#5c6e82;
+    --c0:#1f62d6; --c0-soft:#eef5ff; --c0-line:#c7dbf8;
+    --c1:#6a3fbf; --c1-soft:#f4efff; --c1-line:#dccff5;
+    --c2:#c01f6a; --c2-soft:#fff0f6; --c2-line:#f5c6dc;
+    --c3:#0f7c78; --c3-soft:#e9f7f5; --c3-line:#bfe5e0;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif; color:var(--ink);
+    background:radial-gradient(1100px 560px at 0% 0%, #e7f0ff 0%, transparent 55%),
+               radial-gradient(900px 560px at 100% 100%, #fde8f1 0%, transparent 52%), #f6f9fd;}
+  .page{width:1840px; padding:48px 56px 40px; margin:0 auto;}
+  header{display:flex; justify-content:space-between; align-items:flex-end; gap:28px; margin-bottom:20px;}
+  .eyebrow{display:inline-flex; align-items:center; gap:10px; background:#1d2e48; color:#fff; padding:7px 16px; border-radius:999px;
+    font-size:19px; font-weight:700; letter-spacing:1px; margin-bottom:13px;}
+  .eyebrow .dot{width:9px; height:9px; border-radius:50%; background:#ffcd6b; display:inline-block;}
+  h1{margin:0 0 7px; font-size:48px; letter-spacing:1px; line-height:1.2;}
+  .subtitle{margin:0; color:var(--muted); font-size:21px;}
+  .source-badge{text-align:right; color:var(--muted); font-size:17px; line-height:1.7; max-width:560px;}
+  .source-badge b{color:var(--ink); font-size:19px;}
+  .s14{display:inline-block; background:#b42365; color:#fff; font-weight:700; font-size:15px; padding:2px 9px; border-radius:7px; margin-right:6px; vertical-align:1px;}
+  .reading{display:inline-flex; align-items:center; gap:8px; margin:0 0 22px; padding:7px 14px; background:#fff; border:1px solid #d5e1f0;
+    border-radius:999px; font-size:16.5px; color:var(--muted);}
+  .reading b{color:var(--ink);}
+
+  .diagram{position:relative; display:flex; align-items:center; gap:60px; padding:6px 4px;}
+  #lines{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; overflow:visible;}
+  .root-col{position:relative; z-index:1; width:260px; flex:none;}
+  .root{background:linear-gradient(140deg,#1d2e48,#2b4569); color:#fff; border-radius:22px; padding:26px 22px; text-align:center;
+    box-shadow:0 14px 34px rgba(29,46,72,.24);}
+  .root .r1{font-size:40px; font-weight:800; letter-spacing:2px; line-height:1.1;}
+  .root .r2{font-size:22px; font-weight:700; margin-top:8px;}
+  .root .r3{margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,.22); font-size:17px; line-height:1.6; opacity:.92;}
+
+  .branches{position:relative; z-index:1; flex:1; display:flex; flex-direction:column; gap:20px;}
+  .branch{display:flex; align-items:center; gap:46px; --cc:var(--c0); --cs:var(--c0-soft); --cl:var(--c0-line);}
+  .branch.b1{--cc:var(--c1); --cs:var(--c1-soft); --cl:var(--c1-line);}
+  .branch.b2{--cc:var(--c2); --cs:var(--c2-soft); --cl:var(--c2-line);}
+  .branch.b3{--cc:var(--c3); --cs:var(--c3-soft); --cl:var(--c3-line);}
+
+  .subtype{position:relative; z-index:2; width:340px; flex:none; background:#fff; border:2px solid var(--cc); border-radius:18px;
+    padding:16px 18px; box-shadow:0 6px 18px rgba(23,43,66,.07);}
+  .subtype .top{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+  .subtype .name{font-size:26px; font-weight:800; color:var(--cc); letter-spacing:.5px;}
+  .subtype .pct{flex:none; background:var(--cc); color:#fff; font-size:19px; font-weight:800; border-radius:999px; padding:4px 12px; white-space:nowrap;}
+  .subtype .hint{margin-top:9px; font-size:15px; color:var(--muted); font-weight:600; letter-spacing:.2px;}
+
+  .leaves{flex:1; min-width:0; display:flex; flex-direction:column; gap:10px;}
+  .leaf{position:relative; z-index:2; background:#fff; border:1px solid var(--cl); border-left:5px solid var(--cc); border-radius:14px;
+    padding:10px 16px 12px;}
+  .leaf .lab{display:inline-block; font-size:14px; font-weight:800; color:var(--cc); background:var(--cs); padding:2px 9px; border-radius:7px;
+    margin-bottom:6px; letter-spacing:.5px;}
+  .leaf .val{font-size:18px; line-height:1.62; color:var(--ink);}
+  .leaf .val .sep{color:#b7c3d2; margin:0 7px;}
+  .leaf .alt{display:flex; gap:9px; margin-top:5px; font-size:18px; line-height:1.58;}
+  .leaf .alt .ord{flex:none; font-size:14px; font-weight:800; color:#fff; background:var(--cc); border-radius:6px; padding:1px 7px; height:fit-content; margin-top:4px;}
+  .warn{display:inline-block; margin-left:6px; font-size:13px; font-weight:700; color:#9c5007; background:#fff3df; border:1px solid #f0d0a1;
+    border-radius:6px; padding:1px 6px; vertical-align:1px; white-space:nowrap;}
+
+  footer{margin-top:26px; padding-top:14px; border-top:1px solid #d7e2ef; font-size:15.5px; color:var(--muted); line-height:1.65;}
+  footer .row{display:flex; flex-wrap:wrap; gap:6px 18px;}
+  footer b{color:var(--ink);}
+  footer .url{font-family:Consolas,"Microsoft YaHei",monospace; font-size:14px;}
+  footer .disc{margin-top:5px;}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <div class="eyebrow"><span class="dot"></span>疾病图谱 · 树状图</div>
+      <h1>乳腺癌 · 分子分型树</h1>
+      <p class="subtitle">按 ER、PR、HER2、Ki-67 分为四个主要生物学亚型（S14 来源）</p>
+    </div>
+    <div class="source-badge">
+      <div><b>分型来源</b></div>
+      <div><span class="s14">S14</span>I CANCER《乳癌原因、症狀、種類、檢查及治療方法》</div>
+      <div>快照日期 2025-02-10</div>
+    </div>
+  </header>
+
+  <div class="reading"><b>读图：</b>左（总分类）→ 中（4 个主要生物学亚型，含占比）→ 右（各亚型的生物标志物与生长特性）</div>
+
+  <div class="diagram" id="diagram">
+    <svg id="lines"></svg>
+
+    <div class="root-col">
+      <div class="root" id="root">
+        <div class="r1">乳腺癌</div>
+        <div class="r2">分子分型</div>
+        <div class="r3">ER · PR · HER2 · Ki-67<br>4 个主要生物学亚型</div>
+      </div>
+    </div>
+
+    <div class="branches">
+
+      <div class="branch b0">
+        <div class="subtype" id="st0">
+          <div class="top"><span class="name">管腔A型</span><span class="pct">约50%</span></div>
+          <div class="hint">ER+ · PR+ · HER2− · Ki-67 低</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf" id="lf0-0">
+            <span class="lab">生物标志物</span>
+            <div class="val">ER 阳性<span class="sep">·</span>PR 阳性<span class="sep">·</span>HER2 阴性<span class="sep">·</span>Ki-67 较低水平<span class="warn">原页 &gt;14% / &lt;14% 矛盾 · 待核验</span></div>
+          </div>
+          <div class="leaf" id="lf0-1">
+            <span class="lab">生长特性</span>
+            <div class="val">生长速度相对较慢<span class="sep">·</span>恶性较低<span class="sep">·</span>对治疗反应较佳</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="branch b1">
+        <div class="subtype" id="st1">
+          <div class="top"><span class="name">管腔B型</span><span class="pct">约15%–20%</span></div>
+          <div class="hint">ER/PR 阳性 · HER2 阴性或阳性</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf" id="lf1-0">
+            <span class="lab">生物标志物（二选一）</span>
+            <div class="alt"><span class="ord">①</span><span>ER 阳性 / 或 PR 阳性<span class="sep">·</span>HER2 阴性<span class="sep">·</span>Ki-67 较高水平</span></div>
+            <div class="alt"><span class="ord">②</span><span>ER 阳性 / 或 PR 阳性<span class="sep">·</span>HER2 阳性<span class="sep">·</span>Ki-67 任何水平</span></div>
+          </div>
+          <div class="leaf" id="lf1-1">
+            <span class="lab">生长特性</span>
+            <div class="val">生长速度较快<span class="sep">·</span>体积较大<span class="sep">·</span>恶性较高<span class="sep">·</span>更具侵略性<span class="sep">·</span>容易复发</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="branch b2">
+        <div class="subtype" id="st2">
+          <div class="top"><span class="name">HER2 阳性</span><span class="pct">约10%</span></div>
+          <div class="hint">HER2+ · ER− · PR−</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf" id="lf2-0">
+            <span class="lab">生物标志物</span>
+            <div class="val">HER2 阳性<span class="sep">·</span>ER 阴性及 PR 阴性</div>
+          </div>
+          <div class="leaf" id="lf2-1">
+            <span class="lab">生长特性</span>
+            <div class="val">生长速度快<span class="sep">·</span>侵略性较大<span class="sep">·</span>恶性较高<span class="sep">·</span>扩散速度可能较快<span class="sep">·</span>通常较迟发现</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="branch b3">
+        <div class="subtype" id="st3">
+          <div class="top"><span class="name">三阴性</span><span class="pct">约20%</span></div>
+          <div class="hint">ER− · PR− · HER2−</div>
+        </div>
+        <div class="leaves">
+          <div class="leaf" id="lf3-0">
+            <span class="lab">生物标志物</span>
+            <div class="val">ER 阴性<span class="sep">·</span>PR 阴性<span class="sep">·</span>HER2 阴性</div>
+          </div>
+          <div class="leaf" id="lf3-1">
+            <span class="lab">生长特性</span>
+            <div class="val">生长速度快<span class="sep">·</span>侵略性大<span class="sep">·</span>恶性高<span class="sep">·</span>与其他亚型相比扩散速度最快</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer>
+    <div class="row">
+      <span><b>S14 来源：</b>I CANCER《乳癌原因、症狀、種類、檢查及治療方法》<span class="url">https://www.icancerhk.com/乳癌-breast-cancer</span>（快照日期 2025-02-10）</span>
+    </div>
+    <div class="disc">注：本图严格按 D0003「疾病分型」中 S14 这一种分型来源制作，只呈现该来源的 ER/PR/HER2/Ki-67 四类分子亚型；占比为该来源概数（合计约 95%–100%）。S14 原页对管腔A型 Ki-67 的符号前后矛盾，已按原表保留并标“待核验”。内容为结构化示意，不替代医生诊断。</div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  const COLORS=['#1f62d6','#6a3fbf','#c01f6a','#0f7c78'];
+  function addPath(svg,x1,y1,x2,y2,color){
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    const mx=(x1+x2)/2;
+    p.setAttribute('d','M '+x1.toFixed(1)+' '+y1.toFixed(1)+' C '+mx.toFixed(1)+' '+y1.toFixed(1)+', '+mx.toFixed(1)+' '+y2.toFixed(1)+', '+x2.toFixed(1)+' '+y2.toFixed(1));
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke',color);
+    p.setAttribute('stroke-width','2.6');
+    p.setAttribute('stroke-opacity','0.55');
+    p.setAttribute('stroke-linecap','round');
+    svg.appendChild(p);
+  }
+  function draw(){
+    const svg=document.getElementById('lines');
+    const dia=document.getElementById('diagram');
+    const r=dia.getBoundingClientRect();
+    svg.setAttribute('viewBox','0 0 '+r.width+' '+r.height);
+    svg.setAttribute('width',r.width);
+    svg.setAttribute('height',r.height);
+    Array.from(svg.children).forEach(function(c){c.remove();});
+    const root=document.getElementById('root').getBoundingClientRect();
+    const rx=root.right-r.left, ry=root.top-r.top+root.height/2;
+    for(let i=0;i<4;i++){
+      const sub=document.getElementById('st'+i).getBoundingClientRect();
+      const sx=sub.left-r.left, sy=sub.top-r.top+sub.height/2;
+      addPath(svg,rx,ry,sx,sy,COLORS[i]);
+      const sr=sub.right-r.left;
+      for(let j=0;j<2;j++){
+        const leaf=document.getElementById('lf'+i+'-'+j);
+        if(!leaf) continue;
+        const lr=leaf.getBoundingClientRect();
+        addPath(svg,sr,sy,lr.left-r.left,lr.top-r.top+lr.height/2,COLORS[i]);
+      }
+    }
+  }
+  window.addEventListener('load',function(){
+    draw();
+    if(document.fonts&&document.fonts.ready){document.fonts.ready.then(draw);}
+  });
+  window.addEventListener('resize',draw);
+})();
+</script>
+</body>
+</html>

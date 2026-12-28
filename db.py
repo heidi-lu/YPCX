@@ -67,6 +67,12 @@ def init_db():
             logger.info("[DB] 'drugs' 表字段数: %s", len(cols))
             if "manual_locked_fields" not in cols:
                 logger.warning("[DB] 警告：缺少新字段 manual_locked_fields，可能使用了旧代码！")
+        if "diseases" in tables:
+            disease_cols = [c["name"] for c in inspector.get_columns("diseases")]
+            if "患者就诊旅程" not in disease_cols:
+                with engine.begin() as conn:
+                    conn.execute(text('ALTER TABLE diseases ADD COLUMN "患者就诊旅程" TEXT DEFAULT \'\''))
+                logger.info("[DB] 已为 diseases 表补充字段 患者就诊旅程")
     except Exception as e:
         logger.error("[DB] 初始化表失败: %s", e)
 
