@@ -353,6 +353,7 @@ def test_guidelines_are_registered_in_guideline_library_not_disease_sources():
     guideline_ids = {guideline["id"] for guideline in guideline_library.GUIDELINES}
     source_ids = {source["id"] for source in disease_sources.DISEASE_SOURCES}
     assert "china_lymphoma_guideline_2026" in guideline_ids
+    assert "caca_breast_cancer_guideline_2027" in guideline_ids
     assert guideline_ids.isdisjoint(source_ids)
     assert all(guideline["kind"] == "official_guideline" for guideline in guideline_library.GUIDELINES)
     assert all(source["kind"] != "official_guideline" for source in disease_sources.DISEASE_SOURCES)

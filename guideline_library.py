@@ -84,6 +84,30 @@ GUIDELINES = [
         "sha256": "950c93c8241614e1d7f274762fe9b5b88051742031d48d29a2636e1cc45ebfc3",
         "note": "三个全国性学会联合发布的诊疗指南，刊于中华肿瘤杂志2026年3月第48卷第3期；医院官网转载的期刊版PDF，全文文字可解析。",
     },
+    {
+        "id": "caca_breast_cancer_guideline_2027",
+        "name": "中国抗癌协会乳腺癌诊治指南与规范（2027年版）",
+        "publisher": "中国抗癌协会乳腺癌专业委员会、中华医学会肿瘤学分会乳腺肿瘤学组",
+        "year": 2026,
+        "edition_year": 2027,
+        "kind": "official_guideline",
+        "journal": "中国癌症杂志",
+        "volume": 36,
+        "issue": 12,
+        "page_range": "1-102",
+        "doi": "10.19401/j.cnki.1007-3639.2026.12.010",
+        "url": (
+            "https://www.china-oncology.com/previewFile?"
+            "name=%E4%B8%AD%E5%9B%BD%E6%8A%97%E7%99%8C%E5%8D%8F%E4%BC%9A%E4%B9%B3%E8%85%BA%E7%99%8C%E8%AF%8A%E6%B2%BB%E6%8C%87%E5%8D%97%E4%B8%8E%E8%A7%84%E8%8C%83%EF%BC%882027%E5%B9%B4%E7%89%88%EF%BC%89"
+            "&fileName=%E4%B8%AD%E5%9B%BD%E6%8A%97%E7%99%8C%E5%8D%8F%E4%BC%9A%E4%B9%B3%E8%85%BA%E7%99%8C%E8%AF%8A%E6%B2%BB%E6%8C%87%E5%8D%97%E4%B8%8E%E8%A7%84%E8%8C%83%EF%BC%882027%E5%B9%B4%E7%89%88%EF%BC%89"
+            "&id=126723831&type=pdf&lang=zh"
+        ),
+        "file": "data/guidelines/society/2027_中国抗癌协会乳腺癌诊治指南与规范.pdf",
+        "bytes": 3059372,
+        "pages": 102,
+        "sha256": "1c293df3bd98cfe52d17f3ffec2b082f4824b20c74487252be9b53fd6705bfab",
+        "note": "中国抗癌协会乳腺癌专业委员会、中华医学会肿瘤学分会乳腺肿瘤学组制定；中国癌症杂志2026年36卷12期，2027年版；网页预览内嵌PDF，正文102页，文本层可解析。",
+    },
 ]
 
 GUIDELINE_BY_ID = {guideline["id"]: guideline for guideline in GUIDELINES}
