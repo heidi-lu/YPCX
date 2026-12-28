@@ -379,6 +379,8 @@ def test_disease_prompt_mentions_patient_journey_and_classification_titles():
     assert "优先就诊医院类型" in prompt
     assert "特定机构说明/备注" in prompt
     assert "每个版本必须带 title 字段" in prompt
+    assert "按常见能力层级推断" in prompt
+    assert "乡镇卫生院/社区完成" in prompt
 
 
 def test_patient_journey_header_replaces_removed_visit_reason_fields():
