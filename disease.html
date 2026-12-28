@@ -71,6 +71,14 @@
         .stat-value.accent { color: #2563eb; }
         .stat-value.success { color: #10b981; }
         .stat-unit { font-size: 13px; color: #64748b; font-weight: 500; }
+        .stat-action { align-items: center; gap: 10px; }
+        .refresh-count {
+            display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+            background: #fee2e2; color: #b91c1c; font-size: 13px; font-weight: 700;
+            white-space: nowrap; cursor: pointer;
+        }
+        .refresh-count:hover { background: #fecaca; }
+        .refresh-none { font-size: 12px; color: #64748b; white-space: nowrap; }
 
         .card {
             background: rgba(255, 255, 255, 0.65) !important; backdrop-filter: blur(16px);
@@ -160,6 +168,26 @@
             font-size: 15px; line-height: 1.9; color: #334155; background: rgba(255, 255, 255, 0.55);
             border: 1px solid rgba(255, 255, 255, 0.9); border-radius: 12px; padding: 16px 18px; white-space: pre-wrap;
         }
+        .result-summary.is-refreshed {
+            border-color: rgba(248, 113, 113, 0.55); border-left: 4px solid #ef4444;
+            background: rgba(254, 242, 242, 0.9); color: #991b1b;
+        }
+        .result-summary.is-refresh-removed { border-left-color: #f59e0b; background: rgba(255, 251, 235, 0.95); color: #b45309; }
+        .refresh-banner {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+            margin-bottom: 20px; padding: 12px 18px; border-radius: 14px;
+            background: rgba(254, 242, 242, 0.92); border: 1px solid rgba(248, 113, 113, 0.4);
+            border-left: 4px solid #ef4444; color: #991b1b;
+        }
+        .refresh-banner-title { font-size: 13px; font-weight: 700; white-space: nowrap; }
+        .refresh-banner-tip { font-size: 12px; color: #b45309; }
+        .refresh-field-list { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
+        .refresh-field-chip {
+            border: 1px solid rgba(239, 68, 68, 0.28); background: rgba(255, 255, 255, 0.72);
+            color: #b91c1c; border-radius: 999px; padding: 2px 10px; font-size: 12px;
+            cursor: pointer; font-family: inherit; line-height: 1.6;
+        }
+        .refresh-field-chip:hover { background: #fee2e2; }
         .summary-cites { margin-top: 10px; }
 
         .card-title { font-size: 17px; font-weight: 700; color: #0b2b4a; margin-bottom: 6px; }
@@ -176,6 +204,33 @@
             border-radius: 10px; padding: 10px 14px; display: flex; gap: 14px; align-items: flex-start; min-width: 0;
         }
         .field-item.wide { grid-column: 1 / -1; }
+        .field-item.is-refreshed {
+            border-color: rgba(248, 113, 113, 0.55); border-left: 4px solid #ef4444;
+            background: rgba(254, 242, 242, 0.9); padding-left: 11px;
+        }
+        .field-item.is-refreshed .field-label { color: #991b1b; }
+        .field-item.is-refreshed .field-value { color: #b91c1c; }
+        .field-item.is-refresh-removed { border-left-color: #f59e0b; background: rgba(255, 251, 235, 0.95); }
+        .field-item.is-refresh-removed .field-label,
+        .field-item.is-refresh-removed .field-value { color: #b45309; }
+        .refresh-badge {
+            display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px;
+            background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700;
+            line-height: 1.65; vertical-align: middle; white-space: nowrap;
+        }
+        .field-item.is-refresh-removed .refresh-badge { background: #fef3c7; color: #b45309; }
+        .refresh-inline-diff { display: inline-block; margin-left: 8px; }
+        .refresh-old-toggle {
+            border: none; background: transparent; color: #b91c1c; font-family: inherit; font-size: 12px;
+            cursor: pointer; padding: 0; font-weight: 600; text-decoration: underline;
+        }
+        .refresh-old-toggle:hover { color: #7f1d1d; }
+        .refresh-old-box {
+            margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.75);
+            border: 1px dashed rgba(248, 113, 113, 0.55); color: #475569; font-size: 13px; line-height: 1.7;
+        }
+        .refresh-old-label { display: inline-block; margin-right: 6px; font-weight: 700; color: #b45309; }
+        .refresh-old-text { white-space: pre-wrap; word-break: break-word; }
         .field-label { width: 178px; flex-shrink: 0; font-size: 13px; color: #64748b; font-weight: 600; line-height: 1.7; word-break: break-word; }
         .field-value { flex: 1; min-width: 0; font-size: 14px; color: #1e293b; line-height: 1.75; white-space: pre-wrap; word-break: break-word; }
         .field-cites { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; vertical-align: middle; white-space: nowrap; }
@@ -199,6 +254,11 @@
         .stats-table td { padding: 10px 8px; vertical-align: top; color: #1e293b; line-height: 1.65; border-bottom: 1px solid rgba(226, 232, 240, 0.8); white-space: normal; word-break: break-word; }
         .stats-table tbody tr:last-child td { border-bottom: none; }
         .stats-table tbody tr:nth-child(even) { background: rgba(248, 250, 252, 0.65); }
+        .stats-table th.refresh-th { background: rgba(254, 202, 202, 0.85); color: #991b1b; }
+        .stats-table tbody tr td.refresh-cell,
+        .stats-table tbody tr:nth-child(even) td.refresh-cell {
+            background: rgba(254, 226, 226, 0.78); color: #991b1b; font-weight: 600;
+        }
         .stat-cites { display: inline-flex; gap: 4px; margin-left: 4px; vertical-align: middle; white-space: nowrap; }
         .url-link { color: #2563eb; text-decoration: none; word-break: break-all; }
         .url-link:hover { text-decoration: underline; }
@@ -305,6 +365,14 @@
             <span class="stat-label">{{ detailMode ? '最近更新' : '检索完成' }}</span>
             <span class="stat-value">{{ detailMode ? (result && result.refreshed_at ? result.refreshed_at.slice(0, 10) : '—') : (result && result.generated_at ? result.generated_at.slice(11) : '—') }}</span>
         </div>
+        <template v-if="detailMode">
+            <div class="stat-divider"></div>
+            <div class="stat-item stat-action">
+                <el-button v-if="isAdmin" type="primary" size="small" :loading="updatingId === savedId" :disabled="!!updatingId" @click="updateFromDetail">更新</el-button>
+                <span v-if="refreshChanges && refreshChangedFields.length" class="refresh-count" @click="scrollToRefreshField(refreshChangedFields[0])">本次更新 {{ refreshChangedFields.length }} 项</span>
+                <span v-else-if="refreshChanges && refreshChangeCount === 0" class="refresh-none">本次更新无字段变化</span>
+            </div>
+        </template>
     </div>
 
     <div class="card" v-if="!detailMode">
@@ -358,7 +426,7 @@
                     <div v-else-if="result.fields['更新时间']">更新时间：{{ result.fields['更新时间'] }}</div>
                 </div>
             </div>
-            <div class="result-summary">{{ valueText('疾病简介') === '—' ? '资料中没有找到疾病简介。' : valueText('疾病简介') }}</div>
+            <div class="result-summary" :class="refreshClass('疾病简介')"><span v-if="isRefreshField('疾病简介')" class="refresh-badge">本次{{ refreshTypeLabel('疾病简介') }}</span>{{ valueText('疾病简介') === '—' ? '资料中没有找到疾病简介。' : valueText('疾病简介') }}</div>
             <div class="field-cites summary-cites" v-if="citationsFor('疾病简介').length">
                 <span class="cite-label">疾病简介来源</span>
                 <a v-for="sid in citationsFor('疾病简介')" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)"
@@ -382,21 +450,33 @@
             <div v-for="(warning, index) in result.warnings" :key="index" class="warn-item">{{ warning }}</div>
         </div>
 
+        <div class="refresh-banner" v-if="detailMode && refreshChangedFields.length">
+            <span class="refresh-banner-title">本次更新 {{ refreshChangedFields.length }} 项</span>
+            <span class="refresh-banner-tip">标记为本次更新内容，其余仍为历史信息；点击字段名可定位</span>
+            <div class="refresh-field-list">
+                <button v-for="header in refreshChangedFields" :key="header" type="button" class="refresh-field-chip"
+                        @click="scrollToRefreshField(header)">{{ header }}</button>
+            </div>
+        </div>
+
         <div class="card">
             <div class="card-title">疾病信息字段</div>
             <div class="card-subtitle">共 {{ headers.length }} 个字段，来自 {{ result.sources.length }} 份参考资料；资料中没有依据的字段留空显示为“—”。</div>
             <div v-for="section in sections" :key="section.title" class="field-section">
-                <div class="field-section-title">{{ section.title }}</div>
+                <div class="field-section-title">
+                    {{ section.title }}
+                    <span v-if="section.type === 'stats' && refreshStatFields.length" class="refresh-badge">统计数据有更新</span>
+                </div>
                 <template v-if="section.type === 'stats'">
                     <div class="card-subtitle" style="margin-bottom: 10px;">每行对应一个统计年份/口径；单位写在数值后面（如 11.76万人、1.5万台），资料没有的显示“—”。</div>
                     <div class="stats-table-wrap" v-if="statsRows.length">
                         <table class="stats-table">
                             <thead>
-                                <tr><th v-for="header in statHeaders" :key="header">{{ header }}</th></tr>
+                                <tr><th v-for="header in statHeaders" :key="header" :class="{ 'refresh-th': isRefreshField(header) }">{{ header }}</th></tr>
                             </thead>
                             <tbody>
                                 <tr v-for="(row, rowIndex) in statsRows" :key="rowIndex">
-                                    <td v-for="header in statHeaders" :key="header">
+                                    <td v-for="header in statHeaders" :key="header" :class="{ 'refresh-cell': isRefreshField(header) }" :data-refresh-field="header">
                                         <template v-if="row[header]">{{ row[header] }}</template>
                                         <span v-else class="muted">—</span>
                                         <span class="stat-cites" v-if="header === '统计口径' && row.source_ids && row.source_ids.length">
@@ -410,8 +490,11 @@
                     <div class="muted" v-else>资料中没有找到流行病学与统计数据。</div>
                 </template>
                 <div v-else class="field-grid">
-                    <div v-for="header in section.headers" :key="header" class="field-item" :class="{ wide: isWide(header) }">
-                        <div class="field-label">{{ header }}</div>
+                    <div v-for="header in section.headers" :key="header" class="field-item" :class="[{ wide: isWide(header) }, refreshClass(header)]" :data-refresh-field="header">
+                        <div class="field-label">
+                            {{ header }}
+                            <span v-if="isRefreshField(header)" class="refresh-badge">本次{{ refreshTypeLabel(header) }}</span>
+                        </div>
                         <div class="field-value">
                             <template v-if="hasVariants(header)">
                                 <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line">
@@ -434,6 +517,14 @@
                                     <span class="cite-label">来源</span>
                                     <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
                                 </span>
+                            </template>
+                            <template v-if="isRefreshField(header)">
+                                <span class="refresh-inline-diff">
+                                    <button type="button" class="refresh-old-toggle" @click="toggleRefreshOld(header)">{{ expandedRefreshFields.includes(header) ? '收起旧值' : '对比旧值' }}</button>
+                                </span>
+                                <div v-if="expandedRefreshFields.includes(header)" class="refresh-old-box">
+                                    <span class="refresh-old-label">旧值</span><span class="refresh-old-text">{{ refreshOldText(header) }}</span>
+                                </div>
                             </template>
                         </div>
                     </div>
@@ -662,6 +753,7 @@
             const filters = reactive({ q: "", review_status: "" });
             const detailMode = ref(false);
             const updatingId = ref("");
+            const expandedRefreshFields = ref([]);
             const selectedRows = ref([]);
             const fileInput = ref(null);
             let elapsedTimer = null;
@@ -804,6 +896,50 @@
                 row.source_ids = ids;
                 return [row];
             });
+            const refreshChanges = computed(() => {
+                const value = result.value && result.value.refresh_changes;
+                return value && typeof value === "object" ? value : null;
+            });
+            const refreshChangedFields = computed(() => {
+                const fields = refreshChanges.value && refreshChanges.value.changed_fields;
+                return Array.isArray(fields) ? fields.filter((header) => typeof header === "string") : [];
+            });
+            const refreshStatFields = computed(() => refreshChangedFields.value.filter((header) => STAT_HEADERS.includes(header)));
+            const refreshChangeCount = computed(() => {
+                const value = refreshChanges.value;
+                if (!value) return null;
+                return Number.isFinite(Number(value.count)) ? Number(value.count) : refreshChangedFields.value.length;
+            });
+            const refreshChange = (header) => {
+                const changes = refreshChanges.value && refreshChanges.value.changes;
+                return changes && typeof changes === "object" ? changes[header] : null;
+            };
+            const isRefreshField = (header) => refreshChangedFields.value.includes(header);
+            const refreshType = (header) => {
+                const change = refreshChange(header);
+                return change && change.type ? change.type : "changed";
+            };
+            const refreshTypeLabel = (header) => ({ added: "新增", changed: "更新", removed: "清空" }[refreshType(header)] || "更新");
+            const refreshClass = (header) => {
+                if (!isRefreshField(header)) return {};
+                return { "is-refreshed": true, "is-refresh-removed": refreshType(header) === "removed" };
+            };
+            const refreshOldText = (header) => {
+                const change = refreshChange(header);
+                const old = change && change.old !== undefined && change.old !== null ? String(change.old) : "";
+                return old.trim() ? old : "（原来为空）";
+            };
+            const toggleRefreshOld = (header) => {
+                const index = expandedRefreshFields.value.indexOf(header);
+                if (index >= 0) expandedRefreshFields.value.splice(index, 1);
+                else expandedRefreshFields.value.push(header);
+            };
+            const scrollToRefreshField = (header) => {
+                if (!header) return;
+                const target = Array.from(document.querySelectorAll("[data-refresh-field]"))
+                    .find((node) => node.dataset.refreshField === header);
+                if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+            };
             const codeMatchTip = () => {
                 if (!result.value || !result.value.code_match) return "";
                 const match = result.value.code_match;
@@ -953,7 +1089,8 @@
                         generated_at: fields["更新时间"] || "",
                         model: "",
                         refreshed_at: data.refreshed_at || "",
-                        no_snapshot: true
+                        no_snapshot: true,
+                        refresh_changes: null
                     };
                 }
                 return {
@@ -968,7 +1105,8 @@
                     filled_count: Number(snapshot.filled_count) || HEADERS.filter((header) => String(fields[header] ?? "").trim() !== "").length,
                     elapsed_ms: Number(snapshot.elapsed_ms) || 0,
                     generated_at: snapshot.generated_at || fields["更新时间"] || "",
-                    refreshed_at: data.refreshed_at || ""
+                    refreshed_at: data.refreshed_at || "",
+                    refresh_changes: snapshot.refresh_changes || data.refresh_changes || null
                 };
             };
             const openDetail = async (row) => {
@@ -976,6 +1114,7 @@
                 try {
                     const data = await apiJson(`/diseases/${encodeURIComponent(row["疾病ID"])}`);
                     result.value = resultFromSaved(data);
+                    expandedRefreshFields.value = [];
                     savedId.value = data["疾病ID"] || "";
                     detailMode.value = true;
                     errorMessage.value = "";
@@ -1003,6 +1142,44 @@
                     const updated = await apiJson(`/diseases/${encodeURIComponent(id)}/refresh`, { method: "POST" });
                     ElMessage.success(`更新成功${updated.refreshed_at ? "：" + updateLabel(updated.refreshed_at) : ""}`);
                     await loadList();
+                } catch (error) {
+                    ElMessage.error(error.message || "更新失败");
+                } finally {
+                    updatingId.value = "";
+                }
+            };
+            const updateFromDetail = async () => {
+                if (!detailMode.value || !result.value || updatingId.value) return;
+                const fields = result.value.fields || {};
+                const id = savedId.value || fields["疾病ID"] || "";
+                const name = fields["疾病名称"] || result.value.disease_name || "";
+                if (!id) {
+                    ElMessage.error("缺少疾病ID，无法更新");
+                    return;
+                }
+                try {
+                    await ElMessageBox.confirm(
+                        `将重新在线检索并更新「${name}」，审核状态和备注会保留。是否继续？`,
+                        "更新疾病资料",
+                        { type: "warning", confirmButtonText: "开始更新", cancelButtonText: "取消" }
+                    );
+                } catch (error) {
+                    return;
+                }
+                updatingId.value = id;
+                ElMessage.info(`正在重新检索并更新「${name}」…`);
+                try {
+                    const updated = await apiJson(`/diseases/${encodeURIComponent(id)}/refresh`, { method: "POST" });
+                    result.value = resultFromSaved(updated);
+                    savedId.value = updated["疾病ID"] || id;
+                    detailMode.value = true;
+                    expandedRefreshFields.value = [];
+                    const changedFields = refreshChangedFields.value;
+                    ElMessage.success(changedFields.length ? `更新成功：${changedFields.length} 个字段有变化，已标出` : "更新成功：字段内容没有变化");
+                    setTimeout(() => {
+                        const first = document.querySelector(".result-summary.is-refreshed, .field-item.is-refreshed");
+                        if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }, 150);
                 } catch (error) {
                     ElMessage.error(error.message || "更新失败");
                 } finally {
@@ -1111,10 +1288,12 @@
                 diseaseName, loading, errorMessage, result,
                 savedId, saving, exporting, exportingSaved,
                 elapsed, progressIndex,
-                rows, total, listLoading, filters, detailMode, updatingId, selectedRows, fileInput,
+                rows, total, listLoading, filters, detailMode, updatingId, expandedRefreshFields, selectedRows, fileInput,
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
+                refreshChanges, refreshChangedFields, refreshStatFields, refreshChangeCount,
+                isRefreshField, refreshTypeLabel, refreshClass, refreshOldText, toggleRefreshOld, scrollToRefreshField,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
-                openDetail, updateRow, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
+                openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
                 handleSelectionChange,
                 chooseImport, importFile, logout
             };

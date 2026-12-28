@@ -279,7 +279,10 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     assert legacy_detail["refreshed_at"] == ""
 
     new_result = {
-        "fields": {"疾病名称": name, "疾病简介": "更新后的简介", "审核状态": "", "备注": "模型的新备注"},
+        "fields": {
+            "疾病名称": name, "疾病简介": "更新后的简介", "治疗方案": "新的治疗方案",
+            "治疗药品名称": "", "审核状态": "", "备注": "模型的新备注",
+        },
         "field_sources": {"疾病简介": ["S1"]},
         "field_variants": {},
         "epidemiology": [{"患病率": "15.27/百万", "source_ids": ["S1"]}],
@@ -300,9 +303,29 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     assert updated["备注"] == "人工备注不能丢"
     assert updated["display_snapshot"]["sources"][0]["url"] == "https://example.com/new"
     assert updated["refreshed_at"]
+    changes = updated["display_snapshot"]["refresh_changes"]
+    assert changes["changed_fields"] == ["疾病简介", "治疗方案", "治疗药品名称"]
+    assert changes["count"] == 3
+    assert changes["changes"]["疾病简介"] == {"type": "changed", "old": "旧简介"}
+    assert changes["changes"]["治疗方案"]["type"] == "added"
+    assert changes["changes"]["治疗药品名称"] == {
+        "type": "removed", "old": "糖皮质激素；美泊利珠单抗",
+    }
+    assert "审核状态" not in changes["changes"]
+    assert "备注" not in changes["changes"]
+    assert "更新时间" not in changes["changes"]
+    assert updated["refresh_changes"]["changed_fields"] == changes["changed_fields"]
+    reloaded = admin_client.get(f"/diseases/{disease_id}").json()
+    assert reloaded["display_snapshot"]["refresh_changes"]["changed_fields"] == changes["changed_fields"]
     listing = admin_client.get("/diseases", params={"q": name}).json()["items"]
     listed = next(item for item in listing if item["疾病ID"] == disease_id)
     assert listed["refreshed_at"] == updated["refreshed_at"]
+
+    manual = admin_client.patch(f"/diseases/{disease_id}", json={"疾病简介": "人工修订简介"})
+    assert manual.status_code == 200, manual.text
+    after_manual = admin_client.get(f"/diseases/{disease_id}").json()
+    assert "refresh_changes" not in after_manual["display_snapshot"]
+    assert "refresh_changes" not in after_manual
 
     exported = admin_client.post("/diseases/export-selected", json={"ids": [disease_id], "format": "xlsx"})
     assert exported.status_code == 200, exported.text
@@ -313,3 +336,26 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
 
     assert admin_client.delete(f"/diseases/{disease_id}").status_code == 200
     assert admin_client.delete(f"/diseases/{legacy_id}").status_code == 200
+
+
+def test_refresh_changes_ignores_whitespace_and_system_fields():
+    import disease_routes
+
+    before = {header: "" for header in HEADERS}
+    before.update({
+        "疾病简介": " 旧简介 ",
+        "更新时间": "2026-12-24 17:00:00",
+        "审核状态": "待审核",
+        "备注": "旧备注",
+    })
+    after = {
+        **before,
+        "疾病简介": "旧简介",
+        "更新时间": "2026-12-28 10:00:00",
+        "审核状态": "已通过",
+        "备注": "新备注",
+    }
+    changes = disease_routes._build_refresh_changes(before, after)
+    assert changes["changed_fields"] == []
+    assert changes["count"] == 0
+    assert changes["changes"] == {}

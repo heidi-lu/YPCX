@@ -43,7 +43,9 @@ MAX_IMPORT_ROWS = 5000
 DISPLAY_SNAPSHOT_KEYS = {
     "field_sources", "field_variants", "epidemiology", "code_match",
     "sources", "warnings", "filled_count", "elapsed_ms", "generated_at", "model",
+    "refresh_changes",
 }
+REFRESH_CHANGE_EXCLUDED = {"疾病ID", "审核状态", "备注", "更新时间"}
 
 
 def _split_values(value) -> list[str]:
@@ -72,6 +74,56 @@ def _exact_library_matches(db: Session, name: str) -> list[Disease]:
 
 def _format_db_time(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S") if value else ""
+
+
+def _refresh_value_text(value: object) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _build_refresh_changes(
+    before: dict, after: dict, refreshed_at: datetime | None = None,
+) -> dict:
+    """对比刷新前后的 48 个业务字段，返回本次新增/变化/清空的字段。"""
+    changed_fields: list[str] = []
+    changes: dict[str, dict] = {}
+    for header in HEADERS:
+        if header in REFRESH_CHANGE_EXCLUDED:
+            continue
+        old_text = _refresh_value_text(before.get(header))
+        new_text = _refresh_value_text(after.get(header))
+        if old_text == new_text:
+            continue
+        if not old_text:
+            change_type = "added"
+        elif not new_text:
+            change_type = "removed"
+        else:
+            change_type = "changed"
+        changed_fields.append(header)
+        changes[header] = {"type": change_type, "old": old_text}
+    return {
+        "refreshed_at": _format_db_time(refreshed_at),
+        "changed_fields": changed_fields,
+        "count": len(changed_fields),
+        "changes": changes,
+    }
+
+
+def _clear_refresh_changes(db: Session, disease_id: str) -> None:
+    """手工编辑或导入覆盖字段后，清掉不再对应当前值的刷新标记。"""
+    snapshot = db.get(DiseaseDisplaySnapshot, disease_id)
+    if snapshot is None:
+        return
+    try:
+        parsed = json.loads(snapshot.snapshot_json or "{}")
+    except (TypeError, ValueError):
+        return
+    if not isinstance(parsed, dict) or "refresh_changes" not in parsed:
+        return
+    parsed.pop("refresh_changes", None)
+    snapshot.snapshot_json = json.dumps(parsed, ensure_ascii=False)
+    snapshot.updated_at = datetime.now()
+    db.add(snapshot)
 
 
 def _snapshot_meta_by_ids(db: Session, ids: list[str]) -> dict[str, DiseaseDisplaySnapshot]:
@@ -132,11 +184,14 @@ def _disease_detail(row: Disease, snapshot: DiseaseDisplaySnapshot | None) -> di
             # 业务字段始终取库中最新值；来源、版本、统计多行取保存的展示快照。
             parsed["fields"] = data
             payload = parsed
-    return {
+    detail = {
         **data,
         "display_snapshot": payload,
         "refreshed_at": _format_db_time(snapshot.refreshed_at) if snapshot is not None else "",
     }
+    if payload is not None and isinstance(payload.get("refresh_changes"), dict):
+        detail["refresh_changes"] = payload["refresh_changes"]
+    return detail
 
 
 def _filtered_query(db: Session, q: str = "", category: str = "", review_status: str = ""):
@@ -492,6 +547,7 @@ async def import_diseases(
                 target.updated_time = now
                 target.updated_by = current_user.username
                 action = "updated"
+                _clear_refresh_changes(db, target.disease_id)
             db.commit()
             if action == "created":
                 created += 1
@@ -607,6 +663,8 @@ def update_disease(
     before = to_dict(row)
     for key, value in values.items():
         setattr(row, key, value)
+    if set(values) - {"review_status", "note"}:
+        _clear_refresh_changes(db, disease_id)
     row.updated_time = datetime.now()
     row.updated_by = current_user.username
     try:
@@ -664,7 +722,9 @@ async def refresh_disease(
         row.updated_time = now
         row.updated_by = current_user.username
         final_fields = to_dict(row)
-        _store_display_snapshot(db, disease_id, result, final_fields, refreshed_at=now)
+        refresh_changes = _build_refresh_changes(before, final_fields, now)
+        snapshot_payload = {**result, "refresh_changes": refresh_changes}
+        _store_display_snapshot(db, disease_id, snapshot_payload, final_fields, refreshed_at=now)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
