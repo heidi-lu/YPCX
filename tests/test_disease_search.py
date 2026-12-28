@@ -72,8 +72,9 @@ def test_run_disease_search_structures_fields_and_citations(monkeypatch):
     captured = {}
 
     def fake_chat(messages, **kwargs):
-        captured["messages"] = messages
-        captured["kwargs"] = kwargs
+        if kwargs.get("stage") == "disease_search":
+            captured["messages"] = messages
+            captured["kwargs"] = kwargs
         payload = {
             "fields": {
                 "疾病名称": "支气管哮喘",
@@ -164,8 +165,58 @@ def test_run_disease_search_structures_fields_and_citations(monkeypatch):
     assert result["epidemiology"][1]["全国患病人数"] == "1亿人"
     assert [item["kind"] for item in result["sources"]] == ["user_link", "web_search"]
     assert all(item["used"] for item in result["sources"])
+    assert all(len(item["content_hash"]) == 64 for item in result["sources"])
     assert result["filled_count"] == sum(1 for value in result["fields"].values() if value not in ("", None))
     assert result["warnings"] == []
+
+
+def test_completeness_audit_fills_only_sourced_field_updates(monkeypatch):
+    from disease_schema import HEADERS
+
+    source = {
+        "kind": "user_link", "title": "测试指南", "url": "https://example.com/guide.pdf",
+        "site_name": "example.com", "date": "", "text": "哮喘患者应长期规范用药并定期复诊。",
+    }
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: ([source], []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+    calls = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append(kwargs.get("stage"))
+        if kwargs.get("stage") == "disease_search_audit":
+            payload = {
+                "field_updates": {
+                    "治疗方案": "长期规范用药并定期复诊",
+                    "疾病分期": "无来源编号的分期不能采纳",
+                },
+                "field_sources": {"治疗方案": ["S1"], "疾病分期": ["S99"]},
+                "notes": ["复核补充治疗方案"],
+            }
+        else:
+            payload = {
+                "fields": {"疾病名称": "哮喘", "疾病简介": "哮喘是慢性气道疾病。", "治疗方案": "规范用药"},
+                "field_sources": {"疾病简介": ["S1"], "治疗方案": ["S1"]},
+                "field_variants": {},
+                "epidemiology": [],
+                "used_sources": ["S1"],
+            }
+        return LLMResult(text=json.dumps(payload, ensure_ascii=False), provider="deepseek", model="test-model")
+
+    monkeypatch.setattr(disease_search.llm_client, "chat", fake_chat)
+    result = disease_search.run_disease_search("哮喘")
+
+    assert calls == ["disease_search", "disease_search_audit"]
+    assert result["fields"]["治疗方案"] == "长期规范用药并定期复诊"
+    assert result["field_sources"]["治疗方案"] == ["S1"]
+    assert result["fields"]["疾病分期"] == ""
+    assert "疾病分期" not in result["field_sources"]
+    assert result["completeness_audit"]["ran"] is True
+    assert result["completeness_audit"]["fields_updated"] == ["治疗方案"]
+    assert result["completeness_audit"]["notes"] == ["复核补充治疗方案"]
+    assert list(result["fields"]) == HEADERS
 
 
 def test_guideline_excerpt_requires_strong_match_unless_title_matches():

@@ -238,17 +238,24 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
         "英文缩写": "EGTST",
         "疾病编码": f"{name}_code",
         "疾病简介": "旧简介",
-        "治疗方案": "旧的治疗方案",
+        "治疗方案": "旧方案文本S1",
         "治疗药品名称": "糖皮质激素；美泊利珠单抗",
         "审核状态": "已通过",
         "备注": "人工备注不能丢",
     })
     snapshot = {
-        "field_sources": {"疾病简介": ["S1"]},
-        "field_variants": {"疾病简介": [{"text": "旧简介", "sources": ["S1"]}]},
+        "field_sources": {"疾病简介": ["S1"], "治疗方案": ["S1"], "治疗药品名称": ["S1"]},
+        "field_variants": {"治疗方案": [{"text": "旧方案文本S1", "sources": ["S1"]}]},
         "epidemiology": [{"患病率": "15.27/百万", "统计口径": "EGPA", "source_ids": ["S1"]}],
         "code_match": {"name": "EGPA", "matched_field": "疾病名称"},
-        "sources": [{"id": "S1", "title": "测试来源", "url": "https://example.com/egpa", "kind": "web_search"}],
+        "sources": [
+            {"id": "S1", "title": "旧指南", "url": "https://example.com/guide", "kind": "web_search",
+             "date": "2026-12-01", "content_hash": "hash-old"},
+            {"id": "S4", "title": "稳定来源", "url": "https://example.com/stable", "kind": "web_search",
+             "date": "2026-11-01", "content_hash": "stable-hash"},
+            {"id": "S5", "title": "消失来源", "url": "https://example.com/removed", "kind": "web_search",
+             "date": "2026-10-01", "content_hash": "removed-hash"},
+        ],
         "warnings": ["测试提示"],
         "filled_count": 6,
         "elapsed_ms": 1234,
@@ -262,7 +269,7 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     disease_id = created["疾病ID"]
 
     detail = admin_client.get(f"/diseases/{disease_id}").json()
-    assert detail["display_snapshot"]["sources"][0]["url"] == "https://example.com/egpa"
+    assert detail["display_snapshot"]["sources"][0]["url"] == "https://example.com/guide"
     assert detail["display_snapshot"]["epidemiology"][0]["source_ids"] == ["S1"]
     assert detail["display_snapshot"]["fields"]["疾病简介"] == "旧简介"
 
@@ -282,16 +289,34 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     new_result = {
         "fields": {
             "疾病名称": name, "疾病大类": "呼吸系统疾病",
-            "疾病简介": "更新后的简介", "治疗方案": "新的治疗方案",
-            "治疗药品名称": "", "审核状态": "", "备注": "模型的新备注",
+            "疾病简介": "更新后的简介",
+            "治疗方案": "旧方案文本S1\n新的治疗方案：来自更新来源S1\n新来源方案S2\n旧日期新来源S3",
+            "治疗药品名称": "糖皮质激素；美泊利珠单抗；新药B",
+            "审核状态": "", "备注": "模型的新备注",
         },
-        "field_sources": {"疾病简介": ["S1"]},
-        "field_variants": {},
-        "epidemiology": [{"患病率": "15.27/百万", "source_ids": ["S1"]}],
+        "field_sources": {"疾病简介": ["S1"], "治疗药品名称": ["S2"]},
+        "field_variants": {
+            "治疗方案": [
+                {"text": "旧方案文本S1", "sources": ["S1"]},
+                {"text": "新的治疗方案：来自更新来源S1", "sources": ["S1"]},
+                {"text": "新来源方案S2", "sources": ["S2"]},
+                {"text": "旧日期新来源S3", "sources": ["S3"]},
+            ],
+        },
+        "epidemiology": [{"患病率": "20%", "统计口径": "EGPA", "source_ids": ["S2"]}],
         "code_match": None,
-        "sources": [{"id": "S1", "title": "新来源", "url": "https://example.com/new", "kind": "web_search"}],
+        "sources": [
+            {"id": "S1", "title": "更新指南", "url": "https://example.com/guide", "kind": "web_search",
+             "date": "2026-12-25", "content_hash": "hash-new"},
+            {"id": "S2", "title": "新来源", "url": "https://example.com/newness", "kind": "web_search",
+             "date": "2026-12-26", "content_hash": "hash-new2"},
+            {"id": "S3", "title": "旧日期新来源", "url": "https://example.com/oldnew", "kind": "web_search",
+             "date": "2025-01-01", "content_hash": "hash-old3"},
+            {"id": "S4", "title": "稳定来源", "url": "https://example.com/stable", "kind": "web_search",
+             "date": "2026-11-01", "content_hash": "stable-hash"},
+        ],
         "warnings": [],
-        "filled_count": 2,
+        "filled_count": 4,
         "elapsed_ms": 50,
         "generated_at": "2026-12-24 17:10:00",
         "model": "test-model",
@@ -301,32 +326,53 @@ def test_disease_display_snapshot_lookup_and_refresh(admin_client, monkeypatch):
     assert refreshed.status_code == 200, refreshed.text
     updated = refreshed.json()
     assert updated["疾病简介"] == "更新后的简介"
+    assert updated["疾病大类"] == "呼吸系统疾病"
+    assert updated["治疗药品名称"] == "糖皮质激素；美泊利珠单抗；新药B"
     assert updated["审核状态"] == "已通过"
     assert updated["备注"] == "人工备注不能丢"
-    assert updated["display_snapshot"]["sources"][0]["url"] == "https://example.com/new"
+    assert updated["display_snapshot"]["sources"][1]["url"] == "https://example.com/newness"
     assert updated["refreshed_at"]
     changes = updated["display_snapshot"]["refresh_changes"]
+    assert changes["schema_version"] == 2
     assert changes["changed_fields"] == ["疾病大类", "疾病简介", "治疗方案", "治疗药品名称"]
     assert changes["count"] == 4
     assert changes["changes"]["疾病大类"] == {"type": "added", "old": ""}
     assert changes["changes"]["疾病简介"] == {"type": "changed", "old": "旧简介"}
-    assert changes["changes"]["治疗方案"] == {"type": "changed", "old": "旧的治疗方案"}
     assert changes["changes"]["治疗药品名称"] == {
-        "type": "removed", "old": "糖皮质激素；美泊利珠单抗",
+        "type": "changed", "old": "糖皮质激素；美泊利珠单抗",
     }
-    assert changes["core_fields"] == ["治疗方案"]
-    assert changes["supplemented_fields"] == ["疾病简介"]
-    assert changes["added_fields"] == ["疾病大类"]
-    assert changes["removed_fields"] == ["治疗药品名称"]
-    assert changes["statistics_changed"] is True
-    assert changes["core_count"] == 2
     assert "审核状态" not in changes["changes"]
     assert "备注" not in changes["changes"]
     assert "更新时间" not in changes["changes"]
-    assert updated["refresh_changes"]["changed_fields"] == changes["changed_fields"]
+
+    source_changes = changes["source_changes"]
+    assert [item["id"] for item in source_changes["updated"]] == ["S1"]
+    assert source_changes["updated"][0]["reason"] == "content_hash_changed"
+    assert [item["id"] for item in source_changes["removed"]] == ["S5"]
+    new_by_id = {item["id"]: item for item in source_changes["new"]}
+    assert new_by_id["S2"]["status"] == "new_source_recent"
+    assert new_by_id["S3"]["status"] == "new_source_older"
+    assert source_changes["unchanged_count"] == 1
+
+    variant_updates = changes["variant_updates"]
+    assert [(item["field"], item["variant_index"]) for item in variant_updates] == [
+        ("治疗方案", 1), ("治疗方案", 2),
+    ]
+    assert [item["fresh_sources"][0]["status"] for item in variant_updates] == [
+        "source_updated", "new_source_recent",
+    ]
+    assert [item["fresh_sources"][0]["date"] for item in variant_updates] == ["2026-12-25", "2026-12-26"]
+    assert all("旧日期新来源S3" not in item["text"] for item in variant_updates)
+    assert [item["field"] for item in changes["field_updates"]] == ["疾病简介", "治疗药品名称"]
+    assert changes["statistics_changed"] is True
+    assert changes["statistics_update"] is True
+    assert changes["statistics_fresh_sources"] == ["S2"]
+    assert changes["has_source_updates"] is True
+    assert updated["refresh_changes"] == changes
+
     reloaded = admin_client.get(f"/diseases/{disease_id}").json()
-    assert reloaded["display_snapshot"]["refresh_changes"]["changed_fields"] == changes["changed_fields"]
-    assert reloaded["display_snapshot"]["refresh_changes"]["core_fields"] == ["治疗方案"]
+    assert reloaded["display_snapshot"]["refresh_changes"]["variant_updates"] == variant_updates
+    assert reloaded["display_snapshot"]["refresh_changes"]["schema_version"] == 2
     listing = admin_client.get("/diseases", params={"q": name}).json()["items"]
     listed = next(item for item in listing if item["疾病ID"] == disease_id)
     assert listed["refreshed_at"] == updated["refreshed_at"]
@@ -365,45 +411,51 @@ def test_refresh_changes_ignores_whitespace_and_system_fields():
         "审核状态": "已通过",
         "备注": "新备注",
     }
-    old_stats = [{"患病率": "1%", "统计口径": "测试人群", "source_ids": ["S1"]}]
-    same_stats_other_sources = [{"患病率": "1%", "统计口径": "测试人群", "source_ids": ["S9"]}]
-    changes = disease_routes._build_refresh_changes(
-        before, after, epidemiology_before=old_stats, epidemiology_after=same_stats_other_sources,
-    )
+    changes = disease_routes._build_refresh_changes(before, after)
+    assert changes["schema_version"] == 2
     assert changes["changed_fields"] == []
     assert changes["count"] == 0
     assert changes["changes"] == {}
-    assert changes["core_fields"] == []
-    assert changes["statistics_changed"] is False
-    assert changes["core_count"] == 0
-
-    changed_stats = disease_routes._build_refresh_changes(
-        before, after,
-        epidemiology_before=old_stats,
-        epidemiology_after=[{"患病率": "2%", "统计口径": "测试人群"}],
-    )
-    assert changed_stats["statistics_changed"] is True
-    assert changed_stats["core_fields"] == []
-    assert changed_stats["core_count"] == 1
+    assert changes["variant_updates"] == []
+    assert changes["field_updates"] == []
+    assert changes["has_source_updates"] is False
 
 
-def test_legacy_refresh_changes_are_categorized_for_existing_snapshots():
+def test_refresh_changes_same_source_rewording_is_not_source_update():
     import disease_routes
 
-    legacy = {
-        "changed_fields": ["疾病别名", "疾病大类", "治疗方案", "治疗药品名称"],
-        "count": 4,
-        "changes": {
-            "疾病别名": {"type": "changed", "old": "旧别名"},
-            "疾病大类": {"type": "added", "old": ""},
-            "治疗方案": {"type": "changed", "old": "旧方案"},
-            "治疗药品名称": {"type": "removed", "old": "旧药"},
-        },
+    old_payload = {
+        "sources": [{
+            "id": "S1", "title": "旧来源", "url": "https://example.com/a",
+            "date": "2026-12-01", "content_hash": "same-hash",
+        }],
+        "fields": {"疾病简介": "旧简介", "治疗方案": "旧方案", "治疗药品名称": "旧药A"},
+        "field_variants": {"治疗方案": [{"text": "旧方案", "sources": ["S1"]}]},
+        "epidemiology": [{"患病率": "1%", "统计口径": "测试人群", "source_ids": ["S1"]}],
+        "generated_at": "2026-12-24 17:00:00",
     }
-    normalized = disease_routes._normalize_refresh_changes(legacy)
-    assert normalized["core_fields"] == ["治疗方案"]
-    assert normalized["supplemented_fields"] == ["疾病别名"]
-    assert normalized["added_fields"] == ["疾病大类"]
-    assert normalized["removed_fields"] == ["治疗药品名称"]
-    assert normalized["statistics_changed"] is False
-    assert normalized["core_count"] == 1
+    result = {
+        "sources": [{
+            "id": "S1", "title": "旧来源", "url": "https://example.com/a",
+            "date": "2026-12-01", "content_hash": "same-hash",
+        }],
+        "fields": {
+            "疾病简介": "旧简介（重新抽取的改写）",
+            "治疗方案": "旧方案，此次重新表述",
+            "治疗药品名称": "旧药A；旧药B",
+        },
+        "field_sources": {"疾病简介": ["S1"], "治疗药品名称": ["S1"]},
+        "field_variants": {"治疗方案": [{"text": "旧方案，此次重新表述", "sources": ["S1"]}]},
+        "epidemiology": [{"患病率": "2%", "统计口径": "测试人群", "source_ids": ["S1"]}],
+    }
+    after = {**old_payload["fields"], **result["fields"]}
+    changes = disease_routes._build_refresh_changes(
+        old_payload["fields"], after, result=result, old_payload=old_payload,
+    )
+    assert changes["changed_fields"] == ["疾病简介", "治疗方案", "治疗药品名称"]
+    assert changes["source_changes"]["updated"] == []
+    assert changes["variant_updates"] == []
+    assert changes["field_updates"] == []
+    assert changes["statistics_changed"] is True
+    assert changes["statistics_update"] is False
+    assert changes["has_source_updates"] is False

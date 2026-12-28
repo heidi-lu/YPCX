@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -484,6 +486,7 @@ def _apply_budgets(sources: list[dict]) -> list[dict]:
         budget -= len(text)
         item = dict(source)
         item["text"] = text
+        item["content_hash"] = hashlib.sha256(str(source.get("text") or "").encode("utf-8")).hexdigest()
         kept.append(item)
     for index, source in enumerate(kept, start=1):
         source["id"] = f"S{index}"
@@ -560,10 +563,13 @@ used_sources 列出实际用到的资料编号。
 12. “优先就诊医院类型”填写资料推荐的机构类型或专病中心，不列具体医院名称，多个用全角分号「；」分隔，例如 "三级综合医院；卒中中心/胸痛中心；神经专科医院"；资料没有推荐就留空，不要自己编医院等级。
 13. “确诊所需设备/检查”填写确诊该疾病所需的关键设备或检查项目，多个用全角分号「；」分隔，例如 "头颅CT/MRI；CTA/MRA；DSA；颈动脉超声；心电图；实验室检查"；不要写治疗设备，资料没提到就留空。
 14. “是否存在特定机构开展”只有在资料明确提到该疾病有专门的救治中心、专病中心或特定资质机构（如卒中中心）时才填 "是"，并把机构名称/名单/层级说明写进“特定机构说明/备注”；资料只提到普通医院时不要填 "否"，没提到就留空，不要编造机构或名单。
-15. 同一字段如果不同来源给出了实质不同的说法（尤其是分型占比、治疗方案、治疗周期、就诊频率等）；流行病学与统计的 12 个字段除外，那些必须用 epidemiology 多行，详见规则 4、6），必须在 field_variants 中按来源分别列出所有不同版本；同一字段没有差异时只保留单一版本并合并来源编号，不要放进 field_variants。field_variants 的键必须是实际表头名称，sources 只写对应版本的来源编号。
+15. 同一字段如果不同来源给出了实质不同的说法（尤其是分型占比、治疗方案、治疗周期、就诊频率等）；流行病学与统计的 12 个字段除外，那些必须用 epidemiology 多行，详见规则 4、6），必须在 field_variants 中按来源分别列出所有不同版本。一个来源比另一个来源多出明确信息或细节、即使不矛盾也应视为不同版本，不能只保留最详细的一个而丢掉其他来源的独立原文。同一字段没有差异时只保留单一版本并合并来源编号，不要放进 field_variants。field_variants 的键必须是实际表头名称，sources 只写对应版本的来源编号。
 16. fields 中每个值必须是字符串，不要用数组、布尔值或数字；epidemiology 行的 12 个统计字段也都是字符串。
 17. 如果“流行病学与统计”的数字来自药品申报 PDF 的「所治疗疾病基本情况」且原文没有写明年份/口径，则对应 epidemiology 行的“统计年份”写 "未知"，“统计口径”写该 PDF 的文件名（来源标题中有）；原文明确写明年份或口径的照原文填写。其他来源未写年份的也写 "未知"，不要自己推断年份。
 18. “疾病分型”只填写真正的病因/病理/临床表型或分子分型（如慢性阻塞性肺疾病的慢性支气管炎型、肺气肿型及混合表型）。GOLD 1～4 级气流受限严重度属于“疾病分期”；GOLD ABE 评估分组是症状和急性加重风险的综合评估/治疗分组，不是疾病分型，也不是疾病分期，不得写进“疾病分型”或“疾病分期”（确有必要只写在“备注”）。其他疾病的危险分层、严重度评分、治疗线分组同理，不能当成分型。
+19. 首次提取必须尽量完整：输出前对照每一条编号资料逐字段自查全部表头，不能只抽摘要或只挑最显眼的几段。资料中明确写到的病因、分期、症状、检查、治疗方式、治疗原则/路径、具体药品、随访等细节都要进入相应字段；有信息却留空，或只写了其中一小部分，都属于漏抽。
+20. 完整性优先于简洁：同一个字段可以按资料分点列出完整信息，不要为了短而删掉资料中明确的限定条件、适用人群、阶段差异或例外情况。“治疗方案”等字段如资料较长，按分号或换行分点完整保留；不能用一个来源的概述代替所有来源。
+21. 不得把不同来源的原文合并成一句再当作某一个来源的版本；不同来源的内容分别放在 field_variants（统计字段放 epidemiology 多行）。如果同一来源在不同段落补充了同一字段的内容，应合并为该来源的完整版本。
 
 ===== 参考资料开始 =====
 {context}
@@ -733,6 +739,106 @@ def _normalise_field_variants(raw_variants, valid_ids: set[str]) -> dict[str, li
         if len(unique) >= 2:
             result[header] = list(unique.values())
     return result
+
+
+def _completeness_audit_enabled() -> bool:
+    return str(os.getenv("DISEASE_COMPLETENESS_AUDIT", "1")).strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _normalise_extracted_field_value(header: str, value) -> str:
+    text = _cell_text(value)
+    if header in MULTI_VALUE_HEADERS:
+        text = _normalise_multi(text)
+    elif header in COUNT_HEADERS:
+        text = _normalise_count(text, header)
+    elif header == PATIENT_VOLUME_HEADER:
+        text = _normalise_volume(text)
+    elif header == FLAG_HEADER:
+        text = _normalise_flag(text)
+    return text
+
+
+_COMPLETENESS_REVIEW_PROMPT = """现在对你刚才的输出做一次严格的“查漏补缺”复核，只依据上面的编号资料，不得使用资料之外的知识。
+
+逐项检查全部表头（不只是空字段；已填但明显只写了一半、漏掉限定条件或漏掉某些资料明确内容的也要检查），重点检查疾病简介、疾病分期、疾病分型、疾病症状、确诊方式与检查、治疗方案、治疗药品名称、随访等。
+
+要求：
+1. 只有当你确认资料中有明确依据、而上一轮输出漏掉或写得不完整时，才在 field_updates 里给出该字段的“完整替换值”（不是增量片段）。
+2. 已有值完整正确就不要输出；不要为了文风或同义改写而输出。不得编造资料没有的内容。
+3. field_sources 给出每个 field_updates 字段所依据的来源编号数组，必须来自上面的编号；没有可靠来源编号的不要提出更新。
+4. 不要输出疾病名称、疾病ID、疾病编码、审核状态、更新时间、备注的更新。
+5. 不要输出 Markdown、代码块或解释，只输出一个 JSON 对象，格式：
+{
+  "field_updates": {"<表头>": "<完整替换值>"},
+  "field_sources": {"<表头>": ["S1"]},
+  "notes": ["可选：复查说明，简短"]
+}
+如果复核后没有需要补充或修正的字段，输出 {"field_updates": {}, "field_sources": {}, "notes": []}。
+"""
+
+
+def _run_completeness_audit(
+    name: str,
+    messages: list[dict],
+    raw_text: str,
+    fields: dict,
+    field_sources: dict,
+    field_variants: dict,
+    valid_ids: set[str],
+) -> dict:
+    """首轮抽取后的独立复核，只补有有效来源依据的遗漏/不完整字段。"""
+    audit_messages = [
+        *messages,
+        {"role": "assistant", "content": raw_text},
+        {"role": "user", "content": _COMPLETENESS_REVIEW_PROMPT},
+    ]
+    try:
+        review_result = llm_client.chat(
+            audit_messages, stage="disease_search_audit", json_mode=True,
+            timeout=150, temperature=0.0, max_tokens=7000, max_attempts=1,
+            raise_on_error=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - 复核失败降级保留首轮结果
+        logger.warning("疾病完整性复核失败「%s」: %s", name, exc)
+        return {"enabled": True, "ran": False, "fields_updated": [], "notes": []}
+    review_text = str(getattr(review_result, "text", "") or "").strip()
+    if review_text.startswith("```"):
+        review_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", review_text, flags=re.DOTALL).strip()
+    try:
+        review = json_repair.loads(review_text)
+    except Exception as exc:  # noqa: BLE001 - 复核结果无法解析时不改首轮结果
+        logger.warning("疾病完整性复核结果无法解析「%s」: %s", name, exc)
+        return {"enabled": True, "ran": True, "fields_updated": [], "notes": []}
+    if not isinstance(review, dict):
+        return {"enabled": True, "ran": True, "fields_updated": [], "notes": []}
+    updates = review.get("field_updates") if isinstance(review.get("field_updates"), dict) else {}
+    review_sources = review.get("field_sources") if isinstance(review.get("field_sources"), dict) else {}
+    updated_headers: list[str] = []
+    for header in LLM_HEADERS:
+        if header == "疾病名称" or header in field_variants or header not in updates:
+            continue
+        value = _normalise_extracted_field_value(header, updates.get(header))
+        if not value or value == fields.get(header, ""):
+            continue
+        source_ids = _coerce_citations(review_sources.get(header), valid_ids)
+        if not source_ids:
+            continue
+        fields[header] = value
+        field_sources[header] = source_ids
+        updated_headers.append(header)
+    raw_notes = review.get("notes")
+    if isinstance(raw_notes, str):
+        raw_notes = [raw_notes]
+    elif not isinstance(raw_notes, list):
+        raw_notes = []
+    notes = [str(note).strip()[:300] for note in raw_notes if str(note).strip()][:5]
+    return {
+        "enabled": True,
+        "ran": True,
+        "fields_updated": updated_headers,
+        "notes": notes,
+        "model": getattr(review_result, "model", ""),
+    }
 
 
 _DRUG_ING_MARKERS = ("注射液", "注射剂", "冻干粉", "粉针", "片剂", "胶囊", "颗粒", "口服溶液", "乳膏", "凝胶", "喷雾剂", "吸入剂", "栓剂", "贴剂", "滴眼液")
@@ -990,6 +1096,17 @@ def run_disease_search(name: str, raw_links=None) -> dict:
         if any(primary_stats.get(header) for header in EPIDEMIOLOGY_HEADERS):
             epidemiology = [primary_stats]
 
+    completeness_audit = {"enabled": _completeness_audit_enabled(), "ran": False, "fields_updated": [], "notes": []}
+    if completeness_audit["enabled"]:
+        completeness_audit = _run_completeness_audit(
+            name, messages, raw_text, fields, field_sources, field_variants, valid_ids,
+        )
+        if completeness_audit.get("fields_updated"):
+            logger.info(
+                "疾病「%s」首次完整性复核补充字段：%s",
+                name, "；".join(completeness_audit["fields_updated"]),
+            )
+
     declared_used = _coerce_citations(payload.get("used_sources"), valid_ids)
 
     # 疾病编码：用用户提供的国家医保局疾病编码字典匹配；模型完全不参与编码生成。
@@ -1054,6 +1171,7 @@ def run_disease_search(name: str, raw_links=None) -> dict:
                 "kind": source["kind"],
                 "site_name": source.get("site_name") or "",
                 "date": source.get("date") or "",
+                "content_hash": source.get("content_hash") or "",
                 "chars": len(source["text"]),
                 "used": source["id"] in used_ids,
             }
@@ -1062,6 +1180,7 @@ def run_disease_search(name: str, raw_links=None) -> dict:
         "warnings": warnings,
         "filled_count": filled_count,
         "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "completeness_audit": completeness_audit,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "model": getattr(result, "model", ""),
     }

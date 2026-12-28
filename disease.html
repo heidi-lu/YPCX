@@ -193,6 +193,7 @@
 
         .card-title { font-size: 17px; font-weight: 700; color: #0b2b4a; margin-bottom: 6px; }
         .card-subtitle { font-size: 13px; color: #64748b; line-height: 1.7; }
+        .completeness-note { color: #15803d; }
 
         .field-section { margin-top: 20px; }
         .field-section-title {
@@ -244,6 +245,12 @@
         .cite-chip.code-chip { background: #ede9fe; color: #6d28d9; }
         .variant-line { margin-bottom: 4px; }
         .variant-line:last-child { margin-bottom: 0; }
+        .variant-line.is-variant-updated {
+            margin: 4px 0; padding: 5px 8px 5px 10px; border-left: 3px solid #ef4444;
+            border-radius: 0 8px 8px 0; background: rgba(254, 242, 242, 0.92); color: #b91c1c;
+        }
+        .variant-line.is-variant-updated > span:first-child { color: #b91c1c; font-weight: 500; }
+        .variant-update-date { font-size: 12px; font-weight: 700; color: #b91c1c; white-space: nowrap; }
         .variant-links { display: inline-flex; gap: 6px; margin-left: 8px; white-space: nowrap; }
         .variant-source-link { font-size: 12px; color: #2563eb; text-decoration: none; background: rgba(219, 234, 254, 0.75); border-radius: 999px; padding: 1px 8px; font-weight: 600; }
         .variant-source-link:hover { background: #bfdbfe; }
@@ -371,9 +378,8 @@
             <div class="stat-divider"></div>
             <div class="stat-item stat-action">
                 <el-button v-if="isAdmin" type="primary" size="small" :loading="updatingId === savedId" :disabled="!!updatingId" @click="updateFromDetail">更新</el-button>
-                <span v-if="refreshChanges && refreshUpdateCount" class="refresh-count" @click="scrollToRefreshField(refreshUpdateLabels[0])">本次更新 {{ refreshUpdateCount }} 项</span>
-                <span v-else-if="refreshChanges && refreshOtherCount" class="refresh-none">本次无核心更新</span>
-                <span v-else-if="refreshChanges" class="refresh-none">本次更新无字段变化</span>
+                <span v-if="refreshChanges && refreshUpdateCount" class="refresh-count" @click="scrollToRefreshField(refreshUpdateChips[0].field)">本次来源更新 {{ refreshUpdateCount }} 条</span>
+                <span v-else-if="refreshChanges" class="refresh-none">本次无来源级更新</span>
             </div>
         </template>
     </div>
@@ -429,7 +435,7 @@
                     <div v-else-if="result.fields['更新时间']">更新时间：{{ result.fields['更新时间'] }}</div>
                 </div>
             </div>
-            <div class="result-summary" :class="refreshClass('疾病简介')"><span v-if="isRefreshField('疾病简介')" class="refresh-badge">本次{{ refreshTypeLabel('疾病简介') }}</span>{{ valueText('疾病简介') === '—' ? '资料中没有找到疾病简介。' : valueText('疾病简介') }}</div>
+            <div class="result-summary">{{ valueText('疾病简介') === '—' ? '资料中没有找到疾病简介。' : valueText('疾病简介') }}</div>
             <div class="field-cites summary-cites" v-if="citationsFor('疾病简介').length">
                 <span class="cite-label">疾病简介来源</span>
                 <a v-for="sid in citationsFor('疾病简介')" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)"
@@ -454,33 +460,32 @@
         </div>
 
         <div class="refresh-banner" v-if="detailMode && refreshUpdateCount">
-            <span class="refresh-banner-title">本次更新 {{ refreshUpdateCount }} 项</span>
-            <span class="refresh-banner-tip">仅核心内容计入本次更新；点击字段名可定位</span>
-            <span v-if="refreshOtherCount" class="refresh-banner-extra" :title="'其他变化：' + refreshOtherFields.join('、')">另有 {{ refreshOtherCount }} 项非核心变化</span>
+            <span class="refresh-banner-title">本次来源更新 {{ refreshUpdateCount }} 条</span>
+            <span class="refresh-banner-tip">只标出来自新增/更新来源的变体行；同源重抽或补齐不算更新</span>
             <div class="refresh-field-list">
-                <button v-for="header in refreshUpdateLabels" :key="header" type="button" class="refresh-field-chip"
-                        @click="scrollToRefreshField(header)">{{ header }}</button>
+                <button v-for="chip in refreshUpdateChips" :key="chip.key" type="button" class="refresh-field-chip"
+                        @click="scrollToRefreshField(chip.field)">{{ chip.label }}</button>
             </div>
         </div>
 
         <div class="card">
             <div class="card-title">疾病信息字段</div>
-            <div class="card-subtitle">共 {{ headers.length }} 个字段，来自 {{ result.sources.length }} 份参考资料；资料中没有依据的字段留空显示为“—”。</div>
+            <div class="card-subtitle">共 {{ headers.length }} 个字段，来自 {{ result.sources.length }} 份参考资料；资料中没有依据的字段留空显示为“—”。<span v-if="result.completeness_audit && result.completeness_audit.ran" class="completeness-note"> · 已完成首次完整性复核<span v-if="result.completeness_audit.fields_updated && result.completeness_audit.fields_updated.length">，补充 {{ result.completeness_audit.fields_updated.length }} 个字段</span></span></div>
             <div v-for="section in sections" :key="section.title" class="field-section">
-                <div class="field-section-title" :data-refresh-field="section.type === 'stats' && refreshStatisticsChanged ? '流行病学与统计' : null">
+                <div class="field-section-title" :data-refresh-field="section.type === 'stats' && refreshStatisticsUpdate ? '流行病学与统计' : null">
                     {{ section.title }}
-                    <span v-if="section.type === 'stats' && refreshStatisticsChanged" class="refresh-badge">统计数据有更新</span>
+                    <span v-if="section.type === 'stats' && refreshStatisticsUpdate" class="refresh-badge">统计数据有来源更新</span>
                 </div>
                 <template v-if="section.type === 'stats'">
                     <div class="card-subtitle" style="margin-bottom: 10px;">每行对应一个统计年份/口径；单位写在数值后面（如 11.76万人、1.5万台），资料没有的显示“—”。</div>
-                    <div class="stats-table-wrap" :class="{ 'is-refreshed-table': refreshStatisticsChanged }" v-if="statsRows.length">
+                    <div class="stats-table-wrap" :class="{ 'is-refreshed-table': refreshStatisticsUpdate }" v-if="statsRows.length">
                         <table class="stats-table">
                             <thead>
-                                <tr><th v-for="header in statHeaders" :key="header" :class="{ 'refresh-th': refreshStatisticsChanged }">{{ header }}</th></tr>
+                                <tr><th v-for="header in statHeaders" :key="header" :class="{ 'refresh-th': refreshStatisticsUpdate }">{{ header }}</th></tr>
                             </thead>
                             <tbody>
                                 <tr v-for="(row, rowIndex) in statsRows" :key="rowIndex">
-                                    <td v-for="header in statHeaders" :key="header" :class="{ 'refresh-cell': refreshStatisticsChanged }" :data-refresh-field="header">
+                                    <td v-for="header in statHeaders" :key="header" :class="{ 'refresh-cell': refreshStatisticsUpdate }" :data-refresh-field="header">
                                         <template v-if="row[header]">{{ row[header] }}</template>
                                         <span v-else class="muted">—</span>
                                         <span class="stat-cites" v-if="header === '统计口径' && row.source_ids && row.source_ids.length">
@@ -494,19 +499,19 @@
                     <div class="muted" v-else>资料中没有找到流行病学与统计数据。</div>
                 </template>
                 <div v-else class="field-grid">
-                    <div v-for="header in section.headers" :key="header" class="field-item" :class="[{ wide: isWide(header) }, refreshClass(header)]" :data-refresh-field="header">
+                    <div v-for="header in section.headers" :key="header" class="field-item" :class="{ wide: isWide(header) }" :data-refresh-field="header">
                         <div class="field-label">
                             {{ header }}
-                            <span v-if="isRefreshField(header)" class="refresh-badge">本次{{ refreshTypeLabel(header) }}</span>
                         </div>
                         <div class="field-value">
                             <template v-if="hasVariants(header)">
-                                <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line">
+                                <div v-for="(variant, vi) in variantsFor(header)" :key="vi" class="variant-line" :class="{ 'is-variant-updated': !!variantUpdateFor(header, vi) }">
                                     <span>{{ variant.text }}</span>
                                     <span class="variant-links" v-if="variant.sources && variant.sources.length">
                                         <a v-for="sid in variant.sources" :key="sid" :href="sourceHref(sid)"
                                            :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer"
                                            class="variant-source-link">来源 {{ sid }} ↗</a>
+                                        <span v-if="variantUpdateFor(header, vi)" class="variant-update-date">（{{ variantUpdateDateLabel(variantUpdateFor(header, vi)) }}）</span>
                                     </span>
                                 </div>
                             </template>
@@ -521,14 +526,6 @@
                                     <span class="cite-label">来源</span>
                                     <a v-for="sid in citationsFor(header)" :key="sid" :href="sourceHref(sid)" :title="sourceTitle(sid)" target="_blank" rel="noopener noreferrer" class="cite-chip">{{ sid }}</a>
                                 </span>
-                            </template>
-                            <template v-if="isRefreshField(header)">
-                                <span class="refresh-inline-diff">
-                                    <button type="button" class="refresh-old-toggle" @click="toggleRefreshOld(header)">{{ expandedRefreshFields.includes(header) ? '收起旧值' : '对比旧值' }}</button>
-                                </span>
-                                <div v-if="expandedRefreshFields.includes(header)" class="refresh-old-box">
-                                    <span class="refresh-old-label">旧值</span><span class="refresh-old-text">{{ refreshOldText(header) }}</span>
-                                </div>
                             </template>
                         </div>
                     </div>
@@ -757,7 +754,6 @@
             const filters = reactive({ q: "", review_status: "" });
             const detailMode = ref(false);
             const updatingId = ref("");
-            const expandedRefreshFields = ref([]);
             const selectedRows = ref([]);
             const fileInput = ref(null);
             let elapsedTimer = null;
@@ -902,52 +898,53 @@
             });
             const refreshChanges = computed(() => {
                 const value = result.value && result.value.refresh_changes;
-                return value && typeof value === "object" ? value : null;
+                return value && typeof value === "object" && Number(value.schema_version) >= 2 ? value : null;
             });
-            const refreshHeaderList = (value) => Array.isArray(value)
-                ? value.filter((header) => typeof header === "string") : [];
-            const refreshCoreFields = computed(() => refreshHeaderList(refreshChanges.value && refreshChanges.value.core_fields));
-            const refreshStatisticsChanged = computed(() => !!(refreshChanges.value && refreshChanges.value.statistics_changed));
-            const refreshRemovedFields = computed(() => refreshHeaderList(refreshChanges.value && refreshChanges.value.removed_fields));
-            const refreshAddedFields = computed(() => refreshHeaderList(refreshChanges.value && refreshChanges.value.added_fields));
-            const refreshSupplementedFields = computed(() => refreshHeaderList(refreshChanges.value && refreshChanges.value.supplemented_fields));
-            const refreshUpdateLabels = computed(() => [
-                ...refreshCoreFields.value,
-                ...(refreshStatisticsChanged.value ? ["流行病学与统计"] : [])
-            ]);
-            const refreshUpdateCount = computed(() => refreshUpdateLabels.value.length);
-            const refreshOtherFields = computed(() => [
-                ...refreshSupplementedFields.value,
-                ...refreshAddedFields.value,
-                ...refreshRemovedFields.value
-            ]);
-            const refreshOtherCount = computed(() => refreshOtherFields.value.length);
-            const refreshChange = (header) => {
-                const changes = refreshChanges.value && refreshChanges.value.changes;
-                return changes && typeof changes === "object" ? changes[header] : null;
+            const refreshVariantUpdates = computed(() => {
+                const list = refreshChanges.value && refreshChanges.value.variant_updates;
+                return Array.isArray(list) ? list.filter((item) => item && typeof item.field === "string") : [];
+            });
+            const refreshStatisticsUpdate = computed(() => !!(refreshChanges.value && refreshChanges.value.statistics_update));
+            const refreshFieldUpdates = computed(() => {
+                const list = refreshChanges.value && refreshChanges.value.field_updates;
+                return Array.isArray(list) ? list.filter((item) => item && typeof item.field === "string") : [];
+            });
+            const formatRefreshDate = (value) => {
+                const text = String(value || "").trim();
+                const match = text.match(/^(\d{4})[-/.]?(\d{2})[-/.]?(\d{2})/);
+                return match ? `${match[1]}${match[2]}${match[3]}` : text;
             };
-            const isCoreRefreshField = (header) => refreshCoreFields.value.includes(header);
-            const isRemovedRefreshField = (header) => refreshRemovedFields.value.includes(header);
-            const isRefreshField = (header) => isCoreRefreshField(header) || isRemovedRefreshField(header);
-            const refreshType = (header) => {
-                const change = refreshChange(header);
-                return change && change.type ? change.type : "changed";
+            const variantUpdateDateLabel = (entry) => {
+                const sources = entry && Array.isArray(entry.fresh_sources) ? entry.fresh_sources : [];
+                const dates = [];
+                for (const source of sources) {
+                    const label = formatRefreshDate(source && source.date);
+                    if (label && !dates.includes(label)) dates.push(label);
+                }
+                return dates.length ? `${dates.join("、")}更新` : "来源更新";
             };
-            const refreshTypeLabel = (header) => ({ changed: "更新", removed: "清空" }[refreshType(header)] || "更新");
-            const refreshClass = (header) => {
-                if (!isRefreshField(header)) return {};
-                return { "is-refreshed": true, "is-refresh-removed": refreshType(header) === "removed" };
-            };
-            const refreshOldText = (header) => {
-                const change = refreshChange(header);
-                const old = change && change.old !== undefined && change.old !== null ? String(change.old) : "";
-                return old.trim() ? old : "（原来为空）";
-            };
-            const toggleRefreshOld = (header) => {
-                const index = expandedRefreshFields.value.indexOf(header);
-                if (index >= 0) expandedRefreshFields.value.splice(index, 1);
-                else expandedRefreshFields.value.push(header);
-            };
+            const refreshUpdateChips = computed(() => {
+                const chips = refreshVariantUpdates.value.map((item) => ({
+                    key: `v-${item.field}-${item.variant_index}`,
+                    field: item.field,
+                    label: `${item.field} · ${variantUpdateDateLabel(item)}`,
+                }));
+                for (const item of refreshFieldUpdates.value) {
+                    chips.push({
+                        key: `f-${item.field}`,
+                        field: item.field,
+                        label: `${item.field} · ${variantUpdateDateLabel(item)}`,
+                    });
+                }
+                if (refreshStatisticsUpdate.value) {
+                    chips.push({ key: "stats", field: "流行病学与统计", label: "流行病学与统计 · 来源更新" });
+                }
+                return chips;
+            });
+            const refreshUpdateCount = computed(() => refreshUpdateChips.value.length);
+            const variantUpdateFor = (header, index) => refreshVariantUpdates.value.find(
+                (item) => item.field === header && Number(item.variant_index) === Number(index)
+            ) || null;
             const scrollToRefreshField = (header) => {
                 if (!header) return;
                 const target = Array.from(document.querySelectorAll("[data-refresh-field]"))
@@ -1128,7 +1125,6 @@
                 try {
                     const data = await apiJson(`/diseases/${encodeURIComponent(row["疾病ID"])}`);
                     result.value = resultFromSaved(data);
-                    expandedRefreshFields.value = [];
                     savedId.value = data["疾病ID"] || "";
                     detailMode.value = true;
                     errorMessage.value = "";
@@ -1187,18 +1183,14 @@
                     result.value = resultFromSaved(updated);
                     savedId.value = updated["疾病ID"] || id;
                     detailMode.value = true;
-                    expandedRefreshFields.value = [];
                     const updateCount = refreshUpdateCount.value;
-                    const otherCount = refreshOtherCount.value;
                     if (updateCount) {
-                        ElMessage.success(`更新成功：${updateCount} 项核心更新已标出${otherCount ? `，另有 ${otherCount} 项非核心变化` : ""}`);
-                    } else if (otherCount) {
-                        ElMessage.success(`更新成功：无核心更新，另有 ${otherCount} 项非核心变化`);
+                        ElMessage.success(`更新成功：${updateCount} 条来源级更新已标出`);
                     } else {
-                        ElMessage.success("更新成功：字段内容没有变化");
+                        ElMessage.success("更新成功：本次无可核实的来源级更新");
                     }
                     setTimeout(() => {
-                        const first = document.querySelector(".refresh-banner, .field-item.is-refreshed");
+                        const first = document.querySelector(".refresh-banner, .variant-line.is-variant-updated");
                         if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
                     }, 150);
                 } catch (error) {
@@ -1309,11 +1301,10 @@
                 diseaseName, loading, errorMessage, result,
                 savedId, saving, exporting, exportingSaved,
                 elapsed, progressIndex,
-                rows, total, listLoading, filters, detailMode, updatingId, expandedRefreshFields, selectedRows, fileInput,
+                rows, total, listLoading, filters, detailMode, updatingId, selectedRows, fileInput,
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
-                refreshChanges, refreshCoreFields, refreshStatisticsChanged, refreshRemovedFields, refreshAddedFields,
-                refreshSupplementedFields, refreshUpdateLabels, refreshUpdateCount, refreshOtherFields, refreshOtherCount,
-                isRefreshField, refreshTypeLabel, refreshClass, refreshOldText, toggleRefreshOld, scrollToRefreshField,
+                refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
+                refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
                 openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,
                 handleSelectionChange,

@@ -44,10 +44,10 @@ MAX_IMPORT_ROWS = 5000
 DISPLAY_SNAPSHOT_KEYS = {
     "field_sources", "field_variants", "epidemiology", "code_match",
     "sources", "warnings", "filled_count", "elapsed_ms", "generated_at", "model",
-    "refresh_changes",
+    "refresh_changes", "completeness_audit",
 }
 REFRESH_CHANGE_EXCLUDED = {"疾病ID", "审核状态", "备注", "更新时间"}
-REFRESH_CORE_FIELDS = ("治疗方案", "治疗药品名称")
+REFRESH_SCHEMA_VERSION = 2
 
 
 def _split_values(value) -> list[str]:
@@ -93,26 +93,37 @@ def _normalize_epidemiology_rows(rows: object) -> list[tuple[str, ...]]:
     return normalized
 
 
-def _categorize_refresh_changes(changed_fields: list, changes: dict) -> dict:
-    core_fields: list[str] = []
-    supplemented_fields: list[str] = []
-    added_fields: list[str] = []
-    removed_fields: list[str] = []
-    for header in changed_fields:
-        change_type = (changes.get(header) or {}).get("type") or "changed"
-        if change_type == "added":
-            added_fields.append(header)
-        elif change_type == "removed":
-            removed_fields.append(header)
-        elif header in REFRESH_CORE_FIELDS:
-            core_fields.append(header)
-        else:
-            supplemented_fields.append(header)
+def _source_identity(source: dict) -> str:
+    return str(source.get("url") or "").strip().rstrip("/")
+
+
+def _normalize_match_text(value: object) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
+
+
+def _parse_source_date(value: object) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", text)
+    if not match:
+        match = re.match(r"^(\d{4})(\d{2})(\d{2})$", text)
+    if not match:
+        return None
+    try:
+        return datetime(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _source_brief(source: dict, status: str, reason: str = "") -> dict:
     return {
-        "core_fields": core_fields,
-        "supplemented_fields": supplemented_fields,
-        "added_fields": added_fields,
-        "removed_fields": removed_fields,
+        "id": str(source.get("id") or ""),
+        "title": str(source.get("title") or ""),
+        "url": str(source.get("url") or ""),
+        "date": str(source.get("date") or ""),
+        "status": status,
+        "reason": reason,
     }
 
 
@@ -121,13 +132,14 @@ def _build_refresh_changes(
     after: dict,
     refreshed_at: datetime | None = None,
     *,
-    epidemiology_before: object = None,
-    epidemiology_after: object = None,
+    result: dict | None = None,
+    old_payload: dict | None = None,
+    previous_checked_at: datetime | None = None,
 ) -> dict:
-    """对比刷新前后的业务字段，区分核心更新与补充完善/首次补全/清空。
+    """刷新差异：只有新增/更新来源支持的新增变体行才叫来源更新。
 
-    治疗方案、治疗药品名称属于核心更新；旧的流行病学多行明细发生变化时
-    单独用 statistics_changed 标记。完整差异始终保留在 changes 里。
+    字段值和来源内容的变化仍完整保留在 changed_fields/changes 供追溯；
+    variant_updates 是按来源逐条文本判定的更新，不接受“同源重抽差异”。
     """
     changed_fields: list[str] = []
     changes: dict[str, dict] = {}
@@ -146,39 +158,154 @@ def _build_refresh_changes(
             change_type = "changed"
         changed_fields.append(header)
         changes[header] = {"type": change_type, "old": old_text}
-    categories = _categorize_refresh_changes(changed_fields, changes)
-    old_stats = _normalize_epidemiology_rows(epidemiology_before)
-    new_stats = _normalize_epidemiology_rows(epidemiology_after)
+
+    result = result if isinstance(result, dict) else {}
+    old_payload = old_payload if isinstance(old_payload, dict) else {}
+    new_sources = result.get("sources") if isinstance(result.get("sources"), list) else []
+    old_sources = old_payload.get("sources") if isinstance(old_payload.get("sources"), list) else []
+    old_by_url = {
+        _source_identity(source): source for source in old_sources
+        if isinstance(source, dict) and _source_identity(source)
+    }
+    if previous_checked_at is None:
+        previous_checked_at = _parse_source_date(old_payload.get("generated_at"))
+    source_statuses: dict[str, str] = {}
+    source_changes: dict[str, object] = {"new": [], "updated": [], "removed": [], "unchanged_count": 0}
+    new_source_by_id: dict[str, dict] = {}
+    for source in new_sources:
+        if not isinstance(source, dict):
+            continue
+        source_id = str(source.get("id") or "")
+        url = _source_identity(source)
+        old_source = old_by_url.get(url) if url else None
+        new_source_by_id[source_id] = source
+        if old_source is None:
+            source_date = _parse_source_date(source.get("date"))
+            if source_date and previous_checked_at and source_date.date() >= previous_checked_at.date():
+                status, reason = "new_source_recent", "source_date_is_new"
+            elif source_date:
+                status, reason = "new_source_older", "source_date_older_than_last_check"
+            else:
+                status, reason = "new_source_undated", "source_date_unknown"
+            source_changes["new"].append(_source_brief(source, status, reason))
+        else:
+            old_hash = str(old_source.get("content_hash") or "")
+            new_hash = str(source.get("content_hash") or "")
+            old_date = _parse_source_date(old_source.get("date"))
+            new_date = _parse_source_date(source.get("date"))
+            if old_hash and new_hash and old_hash != new_hash:
+                status, reason = "source_updated", "content_hash_changed"
+            elif old_date and new_date and new_date > old_date:
+                status, reason = "source_updated", "source_date_advanced"
+            else:
+                status, reason = "unchanged", ""
+            if status == "source_updated":
+                source_changes["updated"].append(_source_brief(source, status, reason))
+            else:
+                source_changes["unchanged_count"] = int(source_changes["unchanged_count"]) + 1
+        source_statuses[source_id] = status
+    new_urls = {_source_identity(source) for source in new_sources if isinstance(source, dict)}
+    for old_source in old_sources:
+        if isinstance(old_source, dict) and _source_identity(old_source) not in new_urls:
+            source_changes["removed"].append(_source_brief(old_source, "removed", "not_in_current_search"))
+
+    fresh_ids = {
+        source_id for source_id, status in source_statuses.items()
+        if status in ("source_updated", "new_source_recent")
+    }
+
+    old_fields = old_payload.get("fields") if isinstance(old_payload.get("fields"), dict) else {}
+    old_variants = old_payload.get("field_variants") if isinstance(old_payload.get("field_variants"), dict) else {}
+    new_variants = result.get("field_variants") if isinstance(result.get("field_variants"), dict) else {}
+    variant_updates: list[dict] = []
+    for field, variants in new_variants.items():
+        if not isinstance(variants, list):
+            continue
+        old_texts = {
+            _normalize_match_text(item.get("text"))
+            for item in (old_variants.get(field) or [])
+            if isinstance(item, dict)
+        }
+        old_field_text = _normalize_match_text(old_fields.get(field) or before.get(field) or "")
+        for index, variant in enumerate(variants):
+            if not isinstance(variant, dict):
+                continue
+            text = str(variant.get("text") or "")
+            norm_text = _normalize_match_text(text)
+            if not norm_text:
+                continue
+            source_ids = [str(item) for item in (variant.get("sources") or []) if str(item)]
+            fresh_sources = [sid for sid in source_ids if sid in fresh_ids]
+            if not fresh_sources:
+                continue
+            if norm_text in old_texts or (old_field_text and norm_text in old_field_text):
+                continue
+            fresh_details = []
+            for sid in fresh_sources:
+                source = new_source_by_id.get(sid) or {}
+                fresh_details.append({
+                    "id": sid,
+                    "status": source_statuses.get(sid, ""),
+                    "date": str(source.get("date") or ""),
+                    "title": str(source.get("title") or ""),
+                    "url": str(source.get("url") or ""),
+                })
+            variant_updates.append({
+                "field": field,
+                "variant_index": index,
+                "text": text,
+                "sources": source_ids,
+                "fresh_sources": fresh_details,
+                "reason": fresh_details[0]["status"] if fresh_details else "",
+            })
+
+    field_updates: list[dict] = []
+    new_field_sources = result.get("field_sources") if isinstance(result.get("field_sources"), dict) else {}
+    new_fields = result.get("fields") if isinstance(result.get("fields"), dict) else {}
+    for header in HEADERS:
+        if header in REFRESH_CHANGE_EXCLUDED or header in new_variants:
+            continue
+        old_value = _normalize_match_text(old_fields.get(header) or before.get(header) or "")
+        new_value = _normalize_match_text(new_fields.get(header) or after.get(header) or "")
+        if not new_value or old_value == new_value:
+            continue
+        source_ids = [str(item) for item in (new_field_sources.get(header) or []) if str(item)]
+        fresh_sources = [sid for sid in source_ids if sid in fresh_ids]
+        if fresh_sources:
+            field_updates.append({
+                "field": header,
+                "sources": fresh_sources,
+                "fresh_sources": [
+                    {"id": sid, "status": source_statuses.get(sid, ""), "date": str((new_source_by_id.get(sid) or {}).get("date") or "")}
+                    for sid in fresh_sources
+                ],
+            })
+
+    old_stats = _normalize_epidemiology_rows(old_payload.get("epidemiology"))
+    new_stats = _normalize_epidemiology_rows(result.get("epidemiology"))
     statistics_changed = bool(old_stats) and old_stats != new_stats
+    stats_fresh_ids: list[str] = []
+    if statistics_changed:
+        for row in (result.get("epidemiology") or []):
+            if not isinstance(row, dict):
+                continue
+            for sid in (row.get("source_ids") or []):
+                if str(sid) in fresh_ids and str(sid) not in stats_fresh_ids:
+                    stats_fresh_ids.append(str(sid))
+    statistics_update = bool(stats_fresh_ids)
     return {
+        "schema_version": REFRESH_SCHEMA_VERSION,
         "refreshed_at": _format_db_time(refreshed_at),
         "changed_fields": changed_fields,
         "count": len(changed_fields),
         "changes": changes,
-        **categories,
+        "source_changes": source_changes,
+        "variant_updates": variant_updates,
+        "field_updates": field_updates,
         "statistics_changed": statistics_changed,
-        "core_count": len(categories["core_fields"]) + (1 if statistics_changed else 0),
-    }
-
-
-def _normalize_refresh_changes(raw: object) -> dict | None:
-    """兼容旧版 refresh_changes（无 core_fields 等分类字段），读时补齐分类。"""
-    if not isinstance(raw, dict):
-        return None
-    category_keys = ("core_fields", "supplemented_fields", "added_fields", "removed_fields",
-                     "statistics_changed", "core_count")
-    if all(key in raw for key in category_keys):
-        return raw
-    changes = raw.get("changes") if isinstance(raw.get("changes"), dict) else {}
-    raw_fields = raw.get("changed_fields")
-    changed_fields = [str(header) for header in raw_fields] if isinstance(raw_fields, list) else list(changes)
-    categories = _categorize_refresh_changes(changed_fields, changes)
-    statistics_changed = bool(raw.get("statistics_changed", False))
-    return {
-        **raw,
-        **categories,
-        "statistics_changed": statistics_changed,
-        "core_count": len(categories["core_fields"]) + (1 if statistics_changed else 0),
+        "statistics_update": statistics_update,
+        "statistics_fresh_sources": stats_fresh_ids,
+        "has_source_updates": bool(variant_updates or field_updates or statistics_update),
     }
 
 
@@ -257,10 +384,6 @@ def _disease_detail(row: Disease, snapshot: DiseaseDisplaySnapshot | None) -> di
             # 业务字段始终取库中最新值；来源、版本、统计多行取保存的展示快照。
             parsed["fields"] = data
             payload = parsed
-    if payload is not None:
-        normalized_changes = _normalize_refresh_changes(payload.get("refresh_changes"))
-        if normalized_changes is not None:
-            payload = {**payload, "refresh_changes": normalized_changes}
     detail = {
         **data,
         "display_snapshot": payload,
@@ -787,14 +910,14 @@ async def refresh_disease(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     before = to_dict(row)
     old_snapshot = db.get(DiseaseDisplaySnapshot, disease_id)
-    old_epidemiology: list = []
+    old_payload: dict = {}
     if old_snapshot is not None:
         try:
-            old_payload = json.loads(old_snapshot.snapshot_json or "{}")
+            parsed_old = json.loads(old_snapshot.snapshot_json or "{}")
         except (TypeError, ValueError):
-            old_payload = None
-        if isinstance(old_payload, dict) and isinstance(old_payload.get("epidemiology"), list):
-            old_epidemiology = old_payload["epidemiology"]
+            parsed_old = None
+        if isinstance(parsed_old, dict):
+            old_payload = parsed_old
     preserved = {"review_status": row.review_status, "note": row.note}
     now = datetime.now()
     try:
@@ -810,8 +933,9 @@ async def refresh_disease(
         final_fields = to_dict(row)
         refresh_changes = _build_refresh_changes(
             before, final_fields, now,
-            epidemiology_before=old_epidemiology,
-            epidemiology_after=result.get("epidemiology") or [],
+            result=result,
+            old_payload=old_payload,
+            previous_checked_at=old_snapshot.refreshed_at if old_snapshot is not None else None,
         )
         snapshot_payload = {**result, "refresh_changes": refresh_changes}
         _store_display_snapshot(db, disease_id, snapshot_payload, final_fields, refreshed_at=now)
