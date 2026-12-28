@@ -60,6 +60,30 @@ DISEASE_SOURCES = [
         "sha256": "2e2ad076b9e263f2885e6ca97017419b025086b19c1bf6ba6eb74fb1347be9b8",
     },
     {
+        "id": "china_lymphoma_guideline_2026",
+        "name": "中国淋巴瘤诊疗指南（2026版）",
+        "publisher": (
+            "中国医疗保健国际交流促进会肿瘤内科学分会、"
+            "中国抗癌协会淋巴瘤专业委员会、中国医师协会肿瘤医师分会"
+        ),
+        "year": 2026,
+        "kind": "official_guideline",
+        "journal": "中华肿瘤杂志",
+        "volume": 48,
+        "issue": 3,
+        "page_range": "263-309",
+        "doi": "10.3760/cma.j.cn112152-20250605-00260",
+        "url": (
+            "https://www.hasyy.cn/Uploads/File/20260805/"
+            "20260805152813016_255b771b1b8aaf3d.pdf"
+        ),
+        "file": "data/guidelines/nhc/2026_中国淋巴瘤诊疗指南.pdf",
+        "bytes": 6436027,
+        "pages": 47,
+        "sha256": "950c93c8241614e1d7f274762fe9b5b88051742031d48d29a2636e1cc45ebfc3",
+        "note": "三个全国性学会联合发布的诊疗指南，刊于中华肿瘤杂志2026年3月第48卷第3期；医院官网转载的期刊版PDF，全文文字可解析。",
+    },
+    {
         "id": "china_cancer_age_2024_analysis",
         "name": "2024年中国人群恶性肿瘤发病与死亡年龄特征分析",
         "publisher": "中国肿瘤（中国医学科学院主办）",
