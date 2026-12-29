@@ -1,0 +1,637 @@
+"""疾病图谱按需生成。
+
+只在用户点击图谱时调用 think 模型：先按检索结果里留存的来源链接重新读取原始资料，
+再让模型基于原始资料独立生成分类树。检索阶段不调用这里。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from urllib.parse import urlparse
+
+import json_repair
+
+import disease_search
+import drug_pdf_text
+import llm_client
+import usage_store
+from disease_sources import DISEASE_SOURCES
+from guideline_library import GUIDELINES
+
+logger = logging.getLogger(__name__)
+
+
+class DiseaseAtlasError(RuntimeError):
+    """图谱生成失败（来源读取失败或 think 模型调用失败）。"""
+
+
+ALLOWED_MODES = {"overview", "variant", "single"}
+SOURCE_ID_RE = re.compile(r"^S\d{1,3}$")
+MAX_SOURCES = 40
+MAX_NODE_COUNT = 2000
+MAX_DEPTH = 20
+MAX_LABEL = 200
+MAX_PCT = 100
+MAX_DETAIL = 5000
+MAX_NOTE = 1000
+MAX_NOTES = 100
+MAX_DRAFT_CHARS = 16000
+MAX_ATLAS_EVIDENCE_CHARS = 22000
+ATLAS_THINKING_BUDGET = 4096
+
+ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责独立核验原始资料并生成疾病分类图谱。检索模型已经生成的分型、占比或总览只是待审核草稿，可能有错误、遗漏、重复，或把不同分类体系和统计口径混在一起。不要照抄草稿，不要被草稿的内容限制；你的价值在于医学判断、纠错和归纳，不是排版。
+
+【一、判断原则】
+
+1. 直接阅读用户提供的原始资料，通读后识别该疾病应当采用的主要分类体系。权威指南、WHO/共识、同行评议文献优先于普通科普、新闻或商业网页。资料之间冲突时，按权威性、时效性和适用人群判断取舍；无法确定时不要强行合并，在 notes 中说明分歧。
+2. 可以并且应该运用医学专业知识理解原始资料、纠正错误名称、识别同义名和重复实体、判断上下位关系、合并或拆分分类。不要因为原摘要写错就跟着错，也不要因为原摘要没写就漏掉原始资料中明确存在的内容。
+3. 不得编造原始资料没有依据的具体疾病、亚型、百分比或统计结论。专业判断用于正确组织和纠正资料，不是用来补充资料之外的“看起来应该存在”的内容。没有把握的节点或数字不输出。
+4. 疾病总览应体现该病主流、权威的分类框架，层级清楚、覆盖主要类别，但不要把所有来源的细表都堆进去。若同一疾病存在临床常用分类与病理细分体系，总览采用适合概览的主流框架，其他体系保留为各自的来源图谱，不能硬拼成同一棵树。
+5. 带限定词的疾病名称必须保持完整。例如“弥漫性大B细胞淋巴瘤非特指型”是一个完整节点，不能拆成“弥漫性大B细胞淋巴瘤”和“非特指型”两个节点；同一实体的不同写法应合并，不能产生重复分支。
+6. 括号内子类、明确列出的下级分类和表格层级写入 children。不要把“等”“……”或“其他”单独做成节点。无法确认上下位关系时保持并列，不要强行归类。
+7. 原始资料可能只是检索返回的摘录，存在截断。遇到被截断、上下文不完整、无法确认分类或数字含义的内容，不要猜。
+
+【二、占比规则】
+
+8. 百分比必须来自原始资料原文，不得估算、相加、换算、四舍五入或改动；保留“约”“＜”“~”“-”等原写法。
+9. 必须核对每个百分比对应的人群、场景、分母和来源。“占全部病例”“占非霍奇金淋巴瘤”“占B细胞淋巴瘤”“占儿童患者”“某单中心皮肤队列”等是不同的统计口径，不能混挂或合算。
+10. 总览只显示能确认适用于该疾病总体人群、且分母一致的占比。儿童、皮肤、单中心、特定亚组的数据不得挂到总览，应保留在对应的来源或专项图谱中。
+11. 来源变体只使用与该变体来源、人群、分母一致的占比。来源或口径不清的数字不挂，宁缺毋滥，并在 notes 中简要说明。
+12. 占比与节点按完整名称匹配。带额外限定词的占比不能挂到更宽泛的节点，例如“外周T细胞淋巴瘤非特指型 6%”不能挂到“外周T细胞淋巴瘤”。同一节点存在不同口径或冲突数字时，不合并、不并排硬挂。
+
+【三、输出要求】
+
+13. 只输出一个合法 JSON 对象，不要输出 Markdown、代码块或推理过程。顶层节点放在 branches，不重复输出疾病名根节点。
+14. 每个节点应标明资料依据 sources（输入的来源编号）。百分比只能来自这些来源，不能出现无来源的数字。
+15. label 要完整、规范；pct 只写占比文字，没有就填空字符串；detail 只写必要的限定条件或口径说明，没有就空；没有子节点时 children 用 []。notes 用于说明占比口径、资料分歧或必要的判断说明。
+16. 树保持精炼，一般不超过6层，最多9层。不得输出空节点。
+
+输出格式：
+{
+  "branches": [
+    {
+      "label": "节点名称",
+      "pct": "",
+      "detail": "",
+      "sources": ["S1"],
+      "children": []
+    }
+  ],
+  "rootDetail": "",
+  "notes": []
+}"""
+
+
+def _clean_text(value: object) -> str:
+    return re.sub(r"\s+", " ", str(value if value is not None else "")).strip()
+
+
+def _short_error(exc: Exception) -> str:
+    message = str(exc).strip().replace("\n", " ")
+    return f"{type(exc).__name__}: {message[:160]}" if message else type(exc).__name__
+
+
+def _source_limit(kind: str) -> int:
+    if kind == "configured":
+        return disease_search.MAX_CONFIGURED_CHARS
+    if kind == "drug_pdf":
+        return disease_search.MAX_DRUG_PDF_CHARS
+    if kind == "encyclopedia":
+        return disease_search.MAX_ENCYCLOPEDIA_CHARS
+    if kind == "user_link":
+        return disease_search.MAX_PROVIDED_CHARS
+    return disease_search.MAX_WEB_CHARS
+
+
+def _normalize_source_items(items: object) -> list[dict]:
+    if not isinstance(items, list):
+        raise ValueError("来源列表格式不正确")
+    normalized: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").strip()
+        if not SOURCE_ID_RE.fullmatch(sid) or sid in seen:
+            continue
+        url = str(item.get("url") or "").strip()[:4000]
+        parsed = urlparse(url)
+        if url and (parsed.scheme not in {"http", "https"} or not parsed.netloc):
+            continue
+        kind = str(item.get("kind") or "web_search").strip()[:40]
+        if kind not in {"configured", "drug_pdf", "encyclopedia", "user_link", "web_search"}:
+            kind = "web_search"
+        if not url and kind != "configured":
+            continue
+        seen.add(sid)
+        normalized.append(
+            {
+                "id": sid,
+                "title": _clean_text(item.get("title"))[:300],
+                "url": url,
+                "kind": kind,
+                "site_name": _clean_text(item.get("site_name"))[:120],
+                "date": _clean_text(item.get("date"))[:60],
+            }
+        )
+        if len(normalized) >= MAX_SOURCES:
+            break
+    return normalized
+
+
+def _find_configured_entry(source: dict) -> dict | None:
+    url_key = disease_search._url_key(source.get("url") or "")
+    title = _clean_text(source.get("title"))
+    for entry in [*GUIDELINES, *DISEASE_SOURCES]:
+        entry_url = str(entry.get("url") or "")
+        if title and title == _clean_text(entry.get("name")):
+            return entry
+        if url_key and entry_url and url_key == disease_search._url_key(entry_url):
+            return entry
+    return None
+
+
+def _configured_source_text(disease_name: str, source: dict) -> tuple[str, str] | None:
+    entry = _find_configured_entry(source)
+    if not entry:
+        return None
+    title = str(entry.get("name") or source.get("title") or "")
+    if entry.get("file"):
+        try:
+            path = disease_search.local_path(entry)
+            pages = disease_search._load_local_pdf_pages(str(path))
+            title_matched = disease_name in title or title in disease_name
+            excerpt = disease_search._guideline_excerpt(
+                disease_name,
+                pages,
+                disease_search.MAX_CONFIGURED_CHARS,
+                title_matched=title_matched,
+            )
+            if excerpt:
+                return title, excerpt
+        except Exception as exc:  # noqa: BLE001 - 单个来源读取失败降级
+            logger.warning("图谱重读内置资料失败 %s: %s", title, exc)
+    remote_url = str(entry.get("pdf_url") or entry.get("url") or source.get("url") or "")
+    fetched = disease_search._fetch_provided_source(remote_url)
+    if fetched.get("ok"):
+        return title or fetched.get("title") or remote_url, fetched.get("text") or ""
+    return None
+
+
+def _drug_pdf_source_text(source: dict) -> str:
+    try:
+        record = drug_pdf_text.get_pdf_text_record(source.get("url") or "")
+    except Exception as exc:  # noqa: BLE001 - 缓存读取失败时再走链接
+        logger.warning("图谱重读药品PDF缓存失败 %s: %s", source.get("url"), exc)
+        record = None
+    if record:
+        text = str(record.get("section_text") or "").strip()
+        if not text:
+            pages = record.get("pages") or []
+            text = "\n".join(str(page) for page in pages if page)
+        if text:
+            return text
+    fetched = disease_search._fetch_provided_source(source.get("url") or "")
+    return str(fetched.get("text") or "") if fetched.get("ok") else ""
+
+
+def _fetch_source_text(disease_name: str, source: dict) -> dict:
+    sid = source["id"]
+    kind = source["kind"]
+    limit = _source_limit(kind)
+    try:
+        title = source.get("title") or ""
+        text = ""
+        if kind == "configured":
+            configured = _configured_source_text(disease_name, source)
+            if configured:
+                title, text = configured
+        elif kind == "drug_pdf":
+            text = _drug_pdf_source_text(source)
+        if not text:
+            url = source.get("url") or ""
+            if not url:
+                raise ValueError("来源没有可读取的链接")
+            fetched = disease_search._fetch_provided_source(url)
+            if not fetched.get("ok"):
+                raise ValueError(str(fetched.get("error") or "无法读取"))
+            title = title or str(fetched.get("title") or "")
+            text = str(fetched.get("text") or "")
+        text = text[:limit].strip()
+        if len(text) < 30:
+            raise ValueError("未读取到有效正文")
+        return {
+            "ok": True,
+            "id": sid,
+            "title": title or source.get("url") or sid,
+            "url": source.get("url") or "",
+            "kind": kind,
+            "text": text,
+        }
+    except Exception as exc:  # noqa: BLE001 - 单个来源失败不能阻塞其他来源
+        logger.warning("图谱重读来源失败 %s %s: %s", sid, source.get("url"), exc)
+        return {
+            "ok": False,
+            "id": sid,
+            "title": source.get("title") or source.get("url") or sid,
+            "error": _short_error(exc),
+        }
+
+
+def load_atlas_evidence(disease_name: str, sources: object) -> tuple[list[dict], list[str]]:
+    """按留存来源重新读取原始资料，返回带原编号的证据和读取告警。"""
+    items = _normalize_source_items(sources)
+    if not items:
+        raise ValueError("没有可用于生成图谱的有效来源")
+    workers = max(1, min(8, len(items)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        fetched = list(pool.map(lambda item: _fetch_source_text(disease_name, item), items))
+    budget = disease_search.MAX_TOTAL_CHARS
+    evidence: list[dict] = []
+    warnings: list[str] = []
+    for source, result in zip(items, fetched):
+        if not result.get("ok"):
+            warnings.append(f"来源 {source['id']} 读取失败：{result.get('error') or '无法读取'}")
+            continue
+        text = str(result.get("text") or "")
+        if budget <= 0:
+            warnings.append(f"来源 {source['id']} 超出本次资料篇幅预算，未纳入")
+            continue
+        if len(text) > budget:
+            text = text[:budget]
+        budget -= len(text)
+        evidence.append(
+            {
+                "id": source["id"],
+                "title": result.get("title") or source.get("title") or source["id"],
+                "url": source.get("url") or "",
+                "kind": source["kind"],
+                "text": text,
+            }
+        )
+    return evidence, warnings
+
+
+def _normalize_ids(values: object) -> list[str]:
+    ids: list[str] = []
+    if isinstance(values, list):
+        for sid in values:
+            sid = str(sid or "").strip()
+            if SOURCE_ID_RE.fullmatch(sid) and sid not in ids:
+                ids.append(sid)
+    return ids
+
+
+def _draft_terms(draft_text: str) -> list[str]:
+    terms: list[str] = []
+    stop_terms = {
+        "分类", "分型", "良性", "恶性", "交界性", "占比", "病理", "组织学", "WHO",
+        "肿瘤", "上皮性", "卵巢癌", "包括", "其他", "亚型", "不典型性", "细胞类型",
+    }
+    for part in re.split(r"[\s，。；、：:（）()\[\]【】,;/~-]+", str(draft_text or "")):
+        part = re.sub(r"^(如|例如|比如|以及|包括|和|或|及|与)", "", part.strip())
+        part = part.strip()
+        if 2 <= len(part) <= 16 and not part.isdigit() and part not in stop_terms and part not in terms:
+            terms.append(part)
+    return terms
+
+
+def _normalize_match_text(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "")).replace("粘", "黏")
+
+
+def _classification_relevance(text: str, disease_name: str, draft: str, terms: list[str]) -> int:
+    normalized = _normalize_match_text(text)
+    score = 0
+    for term in terms:
+        if _normalize_match_text(term) in normalized:
+            score += min(len(term), 8)
+    for keyword, weight in (
+        ("分型", 4), ("分类", 4), ("组织学", 4), ("病理", 2), ("WHO", 3),
+        ("交界性", 2), ("上皮性", 2), ("亚型", 3), ("占比", 2), ("%", 1), ("％", 1),
+    ):
+        score += min(text.count(keyword), 12) * weight
+    if disease_name and disease_name in text:
+        score += 1
+    return score
+
+
+def select_atlas_evidence(
+    evidence: list[dict],
+    disease_name: str,
+    mode: str,
+    primary_sources: list[str],
+    proportion_sources: list[str],
+    draft_text: str,
+) -> list[dict]:
+    """按主来源/占比来源和分型相关性选证据，保留原编号并限制思考模型输入篇幅。"""
+    if not evidence:
+        return []
+    primary = set(_normalize_ids(primary_sources))
+    proportions = set(_normalize_ids(proportion_sources))
+    terms = _draft_terms(draft_text)
+    ranked: list[tuple[int, int, dict]] = []
+    for index, item in enumerate(evidence):
+        sid = item["id"]
+        text = str(item.get("text") or "")
+        normalized = _normalize_match_text(text)
+        specific_hits = sum(1 for term in terms if _normalize_match_text(term) in normalized)
+        score = _classification_relevance(text, disease_name, draft_text, terms)
+        if specific_hits == 0 and sid not in primary and sid not in proportions:
+            continue
+        if sid in primary:
+            score += 8 if mode == "overview" else 100
+        if sid in proportions:
+            score += 6 if mode == "overview" else 60
+        ranked.append((-score, index, item))
+    ranked.sort(key=lambda row: (row[0], row[1]))
+    if not ranked:
+        ranked = [
+            (
+                -_classification_relevance(str(item.get("text") or ""), disease_name, draft_text, terms),
+                index,
+                item,
+            )
+            for index, item in enumerate(evidence)
+        ]
+        ranked.sort(key=lambda row: (row[0], row[1]))
+    selected: list[dict] = []
+    remaining = MAX_ATLAS_EVIDENCE_CHARS
+    for negative_score, _index, item in ranked:
+        if remaining <= 0:
+            break
+        text = str(item.get("text") or "")
+        if not text:
+            continue
+        if len(text) > remaining:
+            if remaining < 500:
+                continue
+            text = text[:remaining]
+        selected.append({**item, "text": text})
+        remaining -= len(text)
+    order = {item["id"]: index for index, item in enumerate(evidence)}
+    selected.sort(key=lambda item: order.get(item["id"], 9999))
+    return selected
+
+
+def _source_kind_label(kind: str) -> str:
+    return {
+        "configured": "项目内置权威资料（官方指南/论文原文）",
+        "drug_pdf": "药品 NHSA 申报资料 PDF",
+        "encyclopedia": "百科补充资料",
+        "user_link": "用户提供的链接资料",
+        "web_search": "网上检索资料",
+    }.get(kind, "参考资料")
+
+
+def build_atlas_messages(
+    disease_name: str,
+    mode: str,
+    variant_title: str,
+    primary_sources: list[str],
+    proportion_sources: list[str],
+    draft_text: str,
+    evidence: list[dict],
+) -> list[dict]:
+    blocks: list[str] = []
+    for source in evidence:
+        lines = [
+            f"[{source['id']}] 标题：{source.get('title') or source['id']}",
+            f"网址：{source.get('url') or '（无）'}",
+            f"类型：{_source_kind_label(source.get('kind') or '')}",
+            "正文：",
+            str(source.get("text") or ""),
+        ]
+        blocks.append("\n".join(lines))
+    task = json.dumps(
+        {
+            "mode": mode,
+            "clicked_title": variant_title,
+            "primary_sources": primary_sources,
+            "proportion_sources": proportion_sources,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    draft = str(draft_text or "").strip()
+    if len(draft) > MAX_DRAFT_CHARS:
+        draft = draft[:MAX_DRAFT_CHARS] + "\n……（草稿后文已截断）"
+    user = f"""疾病名称：{disease_name}
+
+【本次生成对象】
+{task}
+
+【检索模型生成的待核验草稿（可能错误、遗漏或混用口径，不是标准答案）】
+{draft}
+
+【原始检索资料（根据留存的来源链接重新读取，是本次生成的依据）】
+{chr(10).join(blocks)}
+
+请通读以上原始资料，独立核验并生成疾病图谱，只返回 JSON。"""
+    return [
+        {"role": "system", "content": ATLAS_SYSTEM_PROMPT},
+        {"role": "user", "content": user},
+    ]
+
+
+def _normalize_for_evidence(text: object) -> str:
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = value.replace("％", "%")
+    for mark in ("～", "〜", "–", "—", "－", "−", "-"):
+        value = value.replace(mark, "~")
+    value = value.replace("至", "~").replace("到", "~")
+    value = re.sub(r"\s+", "", value)
+    return value
+
+
+def _percentage_tokens(text: object) -> list[str]:
+    normalized = _normalize_for_evidence(text)
+    return re.findall(r"\d+(?:\.\d+)?%(?:~?\d+(?:\.\d+)?%)?", normalized)
+
+
+def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, list[str]]:
+    if not isinstance(payload, dict):
+        raise DiseaseAtlasError("图谱模型返回的不是 JSON 对象")
+    if not isinstance(payload.get("branches"), list) and isinstance(payload.get("tree"), dict):
+        payload = payload["tree"]
+    branches = payload.get("branches") if isinstance(payload, dict) else None
+    if not isinstance(branches, list) or not branches:
+        raise DiseaseAtlasError("图谱模型没有返回有效分类节点")
+
+    valid_ids = {item["id"] for item in evidence}
+    normalized_text = {
+        item["id"]: _normalize_for_evidence(item.get("text") or "")
+        for item in evidence
+    }
+    counter = {"nodes": 0}
+    dropped_pct: list[str] = []
+
+    def clean_node(item: object, depth: int) -> dict:
+        if depth > MAX_DEPTH:
+            raise DiseaseAtlasError("图谱层级过深")
+        if not isinstance(item, dict):
+            raise DiseaseAtlasError("图谱节点格式不正确")
+        label = _clean_text(item.get("label"))
+        if not label:
+            raise DiseaseAtlasError("图谱节点名称不能为空")
+        if len(label) > MAX_LABEL:
+            raise DiseaseAtlasError(f"图谱节点名称过长（最多 {MAX_LABEL} 字）")
+        counter["nodes"] += 1
+        if counter["nodes"] > MAX_NODE_COUNT:
+            raise DiseaseAtlasError(f"图谱节点过多（最多 {MAX_NODE_COUNT} 个）")
+        detail = str(item.get("detail") or "").strip()
+        if len(detail) > MAX_DETAIL:
+            detail = detail[:MAX_DETAIL]
+        pct = _clean_text(item.get("pct"))
+        if len(pct) > MAX_PCT:
+            raise DiseaseAtlasError("图谱占比文字过长")
+        raw_sources = item.get("sources")
+        if not isinstance(raw_sources, list):
+            raw_sources = item.get("source_ids")
+        cited_ids = []
+        if isinstance(raw_sources, list):
+            for sid in raw_sources:
+                sid = str(sid or "").strip()
+                if sid in valid_ids and sid not in cited_ids:
+                    cited_ids.append(sid)
+        if pct:
+            tokens = _percentage_tokens(pct)
+            cited_texts = [normalized_text[sid] for sid in cited_ids]
+            if not tokens or not any(all(token in hay for token in tokens) for hay in cited_texts):
+                dropped_pct.append(f"{label}（{pct}）")
+                pct = ""
+        children_raw = item.get("children") or []
+        if not isinstance(children_raw, list):
+            raise DiseaseAtlasError("图谱子节点格式不正确")
+        if len(children_raw) > 500:
+            raise DiseaseAtlasError("单个节点的子节点过多")
+        children = [clean_node(child, depth + 1) for child in children_raw]
+        return {"label": label, "detail": detail, "pct": pct, "children": children}
+
+    cleaned_branches = [clean_node(branch, 0) for branch in branches]
+    root_detail = str(payload.get("rootDetail") or "").strip()[:MAX_DETAIL]
+    notes_raw = payload.get("notes") or []
+    if not isinstance(notes_raw, list):
+        notes_raw = [str(notes_raw)] if notes_raw else []
+    notes = [_clean_text(item)[:MAX_NOTE] for item in notes_raw if _clean_text(item)]
+    if dropped_pct:
+        note = "以下占比未能在所引用的原始资料中核对，已不显示：" + "、".join(dropped_pct[:30])
+        notes.append(note[:MAX_NOTE])
+    return {
+        "branches": cleaned_branches,
+        "rootDetail": root_detail,
+        "notes": notes[:MAX_NOTES],
+    }, dropped_pct
+
+
+def generate_disease_atlas(
+    disease_name: str,
+    mode: str,
+    variant_title: str,
+    primary_sources: object,
+    proportion_sources: object,
+    draft_text: str,
+    sources: object,
+) -> dict:
+    """重读对应当前检索的原始资料，调用 think 模型生成图谱并校验。"""
+    disease_name = str(disease_name or "").strip()
+    if not disease_name:
+        raise ValueError("缺少疾病名称")
+    mode = str(mode or "variant").strip().lower()
+    if mode not in ALLOWED_MODES:
+        raise ValueError("图谱生成模式不正确")
+    variant_title = str(variant_title or "疾病分型").strip()[:200]
+    draft_text = str(draft_text or "").strip()
+    if not draft_text:
+        raise ValueError("缺少当前分型草稿")
+    primary_list = _normalize_ids(primary_sources)
+    proportion_list = _normalize_ids(proportion_sources)
+
+    evidence, read_warnings = load_atlas_evidence(disease_name, sources)
+    if not evidence:
+        detail = f"（{read_warnings[0]}）" if read_warnings else ""
+        raise DiseaseAtlasError(f"未能根据留存链接重新读取到原始资料{detail}")
+    all_evidence = evidence
+    evidence = select_atlas_evidence(
+        evidence,
+        disease_name,
+        mode,
+        primary_list,
+        proportion_list,
+        draft_text,
+    )
+    if not evidence:
+        raise DiseaseAtlasError("原始资料中未找到与当前分型相关的有效内容")
+
+    messages = build_atlas_messages(
+        disease_name,
+        mode,
+        variant_title,
+        primary_list,
+        proportion_list,
+        draft_text,
+        evidence,
+    )
+    scene_token = usage_store.set_scene("disease")
+    try:
+        try:
+            result = llm_client.chat(
+                messages,
+                stage="think",
+                thinking=True,
+                thinking_budget=ATLAS_THINKING_BUDGET,
+                json_mode=True,
+                timeout=300,
+                max_tokens=16000,
+                max_attempts=1,
+                raise_on_error=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一转为图谱生成错误
+            logger.exception("疾病图谱 think 模型调用失败「%s」", disease_name)
+            raise DiseaseAtlasError("think 模型调用失败，请稍后重试") from exc
+    finally:
+        usage_store.reset_scene(scene_token)
+    if result is None or not str(result.text or "").strip():
+        raise DiseaseAtlasError("think 模型没有返回内容，请稍后重试")
+
+    raw_text = str(result.text).strip()
+    if raw_text.startswith("```"):
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+    try:
+        payload = json_repair.loads(raw_text)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("疾病图谱模型返回无法解析「%s」: %s", disease_name, str(raw_text)[:300])
+        raise DiseaseAtlasError("think 模型返回的图谱格式无法解析，请重试") from exc
+
+    tree, dropped_pct = _clean_generated_tree(payload, evidence)
+    model = str(getattr(result, "model", "") or "")
+    provider = str(getattr(result, "provider", "") or "")
+    generated_at = datetime.now().isoformat(timespec="seconds")
+    tree.update(
+        {
+            "generator": "think",
+            "model": model,
+            "generated_at": generated_at,
+            "source_ids": [item["id"] for item in evidence],
+        }
+    )
+    warnings = [*read_warnings]
+    if len(evidence) < len(all_evidence):
+        warnings.append(f"为控制生成耗时，优先使用了 {len(evidence)}/{len(all_evidence)} 个相关来源")
+    if dropped_pct:
+        warnings.append(f"已过滤 {len(dropped_pct)} 个未核对的占比")
+    return {
+        "ok": True,
+        "tree": tree,
+        "model": model,
+        "provider": provider,
+        "latency_ms": int(getattr(result, "latency_ms", 0) or 0),
+        "usage": getattr(result, "usage", {}) or {},
+        "source_ids": [item["id"] for item in evidence],
+        "warnings": warnings,
+        "generated_at": generated_at,
+    }

@@ -97,9 +97,14 @@ def _usage_dict(response) -> dict:
     return data
 
 
-def _thinking_kwargs(provider: str, model: str, thinking: bool) -> dict:
+def _thinking_kwargs(provider: str, model: str, thinking: bool, thinking_budget: int | None = None) -> dict:
     if provider == "qwen":
-        return {"extra_body": {"enable_thinking": bool(thinking)}}
+        body = {"enable_thinking": bool(thinking)}
+        if thinking and thinking_budget is not None:
+            budget = int(thinking_budget)
+            if budget > 0:
+                body["thinking_budget"] = budget
+        return {"extra_body": body}
     if thinking:
         return {
             "extra_body": {"thinking": {"type": "enabled"}},
@@ -116,6 +121,7 @@ def chat(
     model: str | None = None,
     stage: str = "extract",
     thinking: bool | None = None,
+    thinking_budget: int | None = None,
     json_mode: bool = True,
     timeout: int = 40,
     temperature: float | None = None,
@@ -143,7 +149,7 @@ def chat(
                 "model": resolved_model,
                 "messages": messages,
                 "timeout": timeout,
-                **_thinking_kwargs(provider, resolved_model, use_thinking),
+                **_thinking_kwargs(provider, resolved_model, use_thinking, thinking_budget),
             }
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}

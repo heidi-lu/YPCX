@@ -68,6 +68,17 @@ def test_qwen_thinking_flags(fake):
     assert kwargs["extra_body"] == {"enable_thinking": True}
 
 
+def test_qwen_thinking_budget_is_sent(fake):
+    llm_client.chat(
+        [{"role": "user", "content": "hi"}],
+        model="qwen3.8-flash",
+        thinking=True,
+        thinking_budget=4096,
+    )
+    kwargs = fake.completions.kwargs
+    assert kwargs["extra_body"] == {"enable_thinking": True, "thinking_budget": 4096}
+
+
 def test_json_mode_can_be_disabled(fake):
     llm_client.chat([{"role": "user", "content": "hi"}], model="deepseek-flash", json_mode=False)
     assert "response_format" not in fake.completions.kwargs

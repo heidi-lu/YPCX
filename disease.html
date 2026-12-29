@@ -347,6 +347,26 @@
         }
         .atlas-img { max-width: none !important; height: auto; display: inline-block; vertical-align: top; }
         .atlas-caption { margin-top: 8px; color: #64748b; font-size: 12px; line-height: 1.7; }
+        .atlas-panel { margin-bottom: 18px; }
+        .atlas-panel:last-child { margin-bottom: 0; }
+        .atlas-panel-header {
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+            margin: 0 0 8px; padding: 9px 11px; border-radius: 9px; background: #f8fafc; border: 1px solid #e2e8f0;
+        }
+        .atlas-panel-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .atlas-panel-meta { color: #64748b; font-size: 12px; line-height: 1.6; word-break: break-word; }
+        .atlas-panel .atlas-scroll { max-height: 58vh; }
+        .atlas-loading-state, .atlas-error-state { text-align: center; padding: 52px 24px; border: 1px solid #dbeafe; border-radius: 10px; background: #f8fbff; }
+        .atlas-loading-state { color: #1d4ed8; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+        .atlas-loading-title { font-size: 15px; font-weight: 800; line-height: 1.6; }
+        .atlas-loading-hint { color: #64748b; font-size: 12px; line-height: 1.7; }
+        .atlas-spinner {
+            width: 34px; height: 34px; border-radius: 50%; border: 3px solid #bfdbfe; border-top-color: #2563eb;
+            animation: atlas-spin 0.8s linear infinite; display: inline-block;
+        }
+        @keyframes atlas-spin { to { transform: rotate(360deg); } }
+        .atlas-error-state { color: #b91c1c; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+        .atlas-error-message { font-size: 14px; line-height: 1.7; word-break: break-word; }
         .dynamic-tree { min-width: 640px; color: #172b42; padding: 0.2em; line-height: 1.5; }
         .dynamic-tree-root {
             display: inline-block; background: linear-gradient(140deg, #1d2e48, #2b4569); color: #fff;
@@ -763,16 +783,7 @@
         <template v-if="atlasInfo">
             <div class="atlas-toolbar">
                 <div class="atlas-toolbar-title">{{ atlasInfo.title }}</div>
-                <div class="atlas-toolbar-actions">
-                    <template v-if="atlasInfo.type === 'tree'">
-                        <span class="atlas-version-badge" :class="{ 'is-auto': atlasInfo.viewVersion === 'auto' }">{{ atlasInfo.viewVersion === 'manual' ? '人工修改版本' : '自动生成版本' }}</span>
-                        <template v-if="atlasInfo.hasManual">
-                            <el-button size="small" :type="atlasInfo.viewVersion === 'auto' ? 'primary' : 'default'" @click="switchAtlasVersion('auto')">原始图谱</el-button>
-                            <el-button size="small" :type="atlasInfo.viewVersion === 'manual' ? 'primary' : 'default'" @click="switchAtlasVersion('manual')">人工图谱</el-button>
-                        </template>
-                        <el-button size="small" type="primary" plain @click="downloadCurrentAtlas">下载可编辑图谱</el-button>
-                        <el-button v-if="atlasInfo.hasManual" size="small" type="danger" plain @click="restoreAutoAtlas">恢复自动生成</el-button>
-                    </template>
+                <div class="atlas-toolbar-actions" v-if="atlasInfo.type === 'tree' || atlasInfo.type === 'image'">
                     <el-button size="small" :disabled="atlasZoom <= 100" @click="zoomAtlas(-20)">− 缩小</el-button>
                     <span class="atlas-zoom-text">{{ atlasZoom }}%</span>
                     <el-button size="small" :disabled="atlasZoom >= 300" @click="zoomAtlas(20)">＋ 放大</el-button>
@@ -780,21 +791,41 @@
                     <a v-if="atlasInfo.pageUrl" :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
                 </div>
             </div>
-            <div class="atlas-scroll" v-if="atlasInfo.type === 'image'">
+            <div v-if="atlasInfo.type === 'loading'" class="atlas-loading-state">
+                <span class="atlas-spinner"></span>
+                <div class="atlas-loading-title">{{ atlasInfo.message }}</div>
+                <div class="atlas-loading-hint">正在按留存来源重新读取原始资料，并由 think 模型生成；首次通常需要几十秒到几分钟。</div>
+            </div>
+            <div v-else-if="atlasInfo.type === 'error'" class="atlas-error-state">
+                <div class="atlas-error-message">{{ atlasInfo.message }}</div>
+                <el-button type="primary" @click="retryAtlas">重新尝试</el-button>
+            </div>
+            <div class="atlas-scroll" v-else-if="atlasInfo.type === 'image'">
                 <img :src="atlasInfo.imageUrl" :alt="atlasInfo.title" :style="{ width: atlasZoom + '%' }" class="atlas-img">
             </div>
-            <div class="atlas-scroll" v-else>
-                <div class="atlas-tree-zoom" :style="{ fontSize: (16 * atlasZoom / 100) + 'px' }">
-                    <div class="atlas-tree-holder">
-                        <svg class="atlas-tree-lines"></svg>
-                        <div class="atlas-tree-canvas" v-html="atlasTreeHtml"></div>
+            <template v-else-if="atlasInfo.type === 'tree'">
+                <div v-for="panel in atlasInfo.panels" :key="panel.key" class="atlas-panel" :data-atlas-version="panel.key">
+                    <div class="atlas-panel-header">
+                        <div class="atlas-panel-heading">
+                            <span class="atlas-version-badge" :class="{ 'is-auto': panel.version === 'auto' }">{{ panel.badge }}</span>
+                            <span v-if="panel.meta" class="atlas-panel-meta">{{ panel.meta }}</span>
+                        </div>
+                        <el-button size="small" type="primary" plain @click="downloadPanelAtlas(panel.version)">下载可编辑图谱</el-button>
                     </div>
-                    <div v-if="atlasInfo.notes && atlasInfo.notes.length" class="atlas-tree-notes">
-                        <div v-for="(note, ni) in atlasInfo.notes" :key="ni" class="atlas-tree-note">注：{{ note }}</div>
+                    <div class="atlas-scroll">
+                        <div class="atlas-tree-zoom" :style="{ fontSize: (16 * atlasZoom / 100) + 'px' }">
+                            <div class="atlas-tree-holder">
+                                <svg class="atlas-tree-lines"></svg>
+                                <div class="atlas-tree-canvas" :data-atlas-version="panel.key" v-html="panel.html"></div>
+                            </div>
+                            <div v-if="panel.notes && panel.notes.length" class="atlas-tree-notes">
+                                <div v-for="(note, ni) in panel.notes" :key="ni" class="atlas-tree-note">注：{{ note }}</div>
+                            </div>
+                        </div>
                     </div>
+                    <div class="atlas-caption">{{ panel.caption }}</div>
                 </div>
-            </div>
-            <div class="atlas-caption">{{ atlasInfo.caption }}</div>
+            </template>
         </template>
     </el-dialog>
 </div>
@@ -2014,7 +2045,8 @@
                 const text = String((variant && variant.text) || "").trim();
                 const sources = Array.isArray(variant && variant.sources) ? variant.sources.map(String) : [];
                 const key = `v${Number(index) + 1}_${atlasHashText([header, title, sources.join(","), text].join("\n"))}`;
-                return { kind: "variant", header, variant, index, key, title, text, sources };
+                const mode = /总览|概览|概述/.test(title) ? "overview" : "variant";
+                return { kind: "variant", mode, header, variant, index, key, title, text, sources };
             };
             const atlasSingleTarget = (header) => {
                 if (!result.value) return null;
@@ -2025,115 +2057,88 @@
                 const sources = Array.isArray(sourceIds) ? sourceIds.map(String) : [];
                 const variant = { text, sources, title: "疾病分型" };
                 const key = `s0_${atlasHashText([header, "疾病分型", sources.join(","), text.trim()].join("\n"))}`;
-                return { kind: "single", header, variant, index: 0, key, title: "疾病分型", text: text.trim(), sources };
+                return { kind: "single", mode: "single", header, variant, index: 0, key, title: "疾病分型", text: text.trim(), sources };
             };
-            const autoAtlasForVariant = (header, variant, index) => {
-                if (header !== "疾病分型" || !result.value) return null;
+            const registryAtlasForTarget = (target) => {
+                if (!target || !result.value) return null;
                 const name = atlasDiseaseKey();
-                const title = variantTitle(variant, index);
-                const text = String((variant && variant.text) || "").trim();
-                if (name) {
-                    for (const item of ATLAS_REGISTRY) {
-                        if (item.diseaseName === name && item.match(title, text)) return { ...item, type: "image" };
+                if (!name) return null;
+                for (const item of ATLAS_REGISTRY) {
+                    if (item.diseaseName === name && item.match(target.title, target.text)) {
+                        return { ...item, type: "image" };
                     }
                 }
-                if (!text) return null;
-                const parsed = parseAtlasText(text, title, proportionTextsForSources(variant.sources || []), name);
-                return {
-                    type: "tree",
-                    title,
-                    branches: parsed.branches,
-                    rootDetail: parsed.rootDetail,
-                    notes: parsed.notes,
-                    sources: Array.isArray(variant.sources) ? variant.sources : [],
-                    caption: "按当前分型原文与“分型占比”字段自动拆分生成，只做文本结构化，不改动原文；来源未提供的占比不显示。"
-                };
+                return null;
             };
-            const singleAutoAtlasFor = (header) => {
-                if (header !== "疾病分型" || !result.value) return null;
-                const value = result.value.fields ? result.value.fields[header] : "";
-                const text = cleanSourceLabels(value);
-                if (!text || text === "—") return null;
-                const sourceIds = (result.value.field_sources && result.value.field_sources[header]) || [];
-                const name = atlasDiseaseKey();
-                const parsed = parseAtlasText(text, "疾病分型", proportionTextsForSources(sourceIds), name);
-                return {
-                    type: "tree",
-                    title: "疾病分型",
-                    branches: parsed.branches,
-                    rootDetail: parsed.rootDetail,
-                    notes: parsed.notes,
-                    sources: sourceIds,
-                    caption: "按当前“疾病分型”原文与“分型占比”字段自动拆分生成，只做文本结构化，不改动原文；来源未提供的占比不显示。"
+            const normalizeAtlasTree = (raw) => {
+                if (!raw || !Array.isArray(raw.branches) || !raw.branches.length) return null;
+                const tree = {
+                    branches: raw.branches,
+                    rootDetail: raw.rootDetail || "",
+                    notes: Array.isArray(raw.notes) ? raw.notes : []
                 };
+                for (const key of ["generator", "model", "generated_at"]) {
+                    if (raw[key]) tree[key] = String(raw[key]);
+                }
+                if (Array.isArray(raw.source_ids) && raw.source_ids.length) tree.source_ids = raw.source_ids.map(String);
+                if (raw.saved_at) tree.saved_at = raw.saved_at;
+                if (raw.updated_at) tree.updated_at = raw.updated_at;
+                if (raw.updated_by) tree.updated_by = raw.updated_by;
+                if (raw.filename) tree.filename = raw.filename;
+                return tree;
+            };
+            const storedAutoForTarget = (target) => {
+                if (!target) return null;
+                const record = getAtlasRecord(target.key);
+                const auto = normalizeAtlasTree(record && record.auto);
+                return auto && auto.generator === "think" ? auto : null;
+            };
+            const storedManualForTarget = (target) => {
+                if (!target) return null;
+                const record = getAtlasRecord(target.key);
+                return normalizeAtlasTree(record && record.manual);
+            };
+            const atlasForVariant = (header, variant, index) => {
+                if (header !== "疾病分型" || !result.value) return null;
+                const target = atlasVariantTarget(header, variant, index);
+                if (!target || !target.text) return null;
+                return registryAtlasForTarget(target) || { type: "dynamic", title: target.title, sources: target.sources };
+            };
+            const singleAtlasFor = (header) => {
+                if (header !== "疾病分型" || !result.value) return null;
+                const target = atlasSingleTarget(header);
+                if (!target || !target.text) return null;
+                return registryAtlasForTarget(target) || { type: "dynamic", title: target.title, sources: target.sources };
             };
             const autoAtlasForTarget = (target) => {
                 if (!target) return null;
-                if (target.kind === "single") return singleAutoAtlasFor(target.header);
-                return autoAtlasForVariant(target.header, target.variant, target.index);
+                const registry = registryAtlasForTarget(target);
+                if (registry) return registry;
+                const auto = storedAutoForTarget(target);
+                if (!auto) return null;
+                return { ...auto, type: "tree", title: target.title, sources: target.sources };
             };
             const manualAtlasOf = (key) => {
                 const record = getAtlasRecord(key);
                 const manual = record && record.manual;
                 return manual && Array.isArray(manual.branches) && manual.branches.length ? manual : null;
             };
-            const atlasForVariant = (header, variant, index) => {
-                const auto = autoAtlasForVariant(header, variant, index);
-                if (!auto || auto.type !== "tree") return auto;
-                const target = atlasVariantTarget(header, variant, index);
-                const manual = manualAtlasOf(target.key);
-                if (!manual) return auto;
-                return {
-                    ...auto,
-                    branches: manual.branches,
-                    rootDetail: manual.rootDetail || auto.rootDetail || "",
-                    notes: Array.isArray(manual.notes) ? manual.notes : [],
-                    manual: true,
-                    hasManual: true
-                };
-            };
-            const singleAtlasFor = (header) => {
-                const auto = singleAutoAtlasFor(header);
-                if (!auto || auto.type !== "tree") return auto;
-                const target = atlasSingleTarget(header);
-                if (!target) return auto;
-                const manual = manualAtlasOf(target.key);
-                if (!manual) return auto;
-                return {
-                    ...auto,
-                    branches: manual.branches,
-                    rootDetail: manual.rootDetail || auto.rootDetail || "",
-                    notes: Array.isArray(manual.notes) ? manual.notes : [],
-                    manual: true,
-                    hasManual: true
-                };
-            };
             const hasEditableAtlasVariant = (header, variant, index) => {
-                const auto = autoAtlasForVariant(header, variant, index);
-                return !!(auto && auto.type === "tree");
+                const target = atlasVariantTarget(header, variant, index);
+                return !!(target && !registryAtlasForTarget(target) && storedAutoForTarget(target));
             };
             const hasEditableSingleAtlas = (header) => {
-                const auto = singleAutoAtlasFor(header);
-                return !!(auto && auto.type === "tree");
-            };
-            const buildAtlasDialogInfo = (atlas, title) => {
-                if (atlas.type === "tree") {
-                    const diseaseName = String(result.value
-                        ? (result.value.disease_name || (result.value.fields && result.value.fields["疾病名称"]) || "")
-                        : "").trim();
-                    return {
-                        ...atlas,
-                        dialogTitle: `疾病图谱 · ${title}`,
-                        title: `${title} · 分型树`,
-                        rootLabel: diseaseName ? `${diseaseName} · ${title}` : title
-                    };
-                }
-                return { ...atlas, dialogTitle: atlas.dialogTitle || `疾病图谱 · ${title}`, title: `${title} · ${atlas.title}` };
+                const target = atlasSingleTarget(header);
+                return !!(target && !registryAtlasForTarget(target) && storedAutoForTarget(target));
             };
             const atlasTreeSnapshot = (source, extra = {}) => ({
                 branches: Array.isArray(source && source.branches) ? source.branches : [],
                 rootDetail: (source && source.rootDetail) || "",
                 notes: Array.isArray(source && source.notes) ? source.notes : [],
+                ...(source && source.generator ? { generator: source.generator } : {}),
+                ...(source && source.model ? { model: source.model } : {}),
+                ...(source && source.generated_at ? { generated_at: source.generated_at } : {}),
+                ...(source && Array.isArray(source.source_ids) && source.source_ids.length ? { source_ids: source.source_ids } : {}),
                 ...extra,
             });
             const persistAtlasRecord = async (target, options = {}) => {
@@ -2183,30 +2188,76 @@
                 writeAtlasLocalRecords(name, records);
                 return record;
             };
-            const buildAtlasInfoForTarget = (target, preferredVersion) => {
-                const auto = autoAtlasForTarget(target);
-                if (!auto) return null;
-                const manual = manualAtlasOf(target.key);
-                const viewVersion = preferredVersion === "manual" && manual ? "manual" : "auto";
-                const base = viewVersion === "manual"
-                    ? { ...auto, branches: manual.branches, rootDetail: manual.rootDetail || auto.rootDetail || "", notes: Array.isArray(manual.notes) ? manual.notes : [] }
-                    : auto;
-                const info = buildAtlasDialogInfo(base, target.title);
-                return { ...info, target, targetKey: target.key, viewVersion, hasManual: !!manual, autoAtlasInfo: auto };
+            const atlasTreeRootLabel = (target) => {
+                const diseaseName = atlasDiseaseName();
+                return diseaseName ? `${diseaseName} · ${target.title}` : target.title;
             };
+            const buildAtlasPanel = (target, tree, version) => {
+                if (!tree) return null;
+                const root = {
+                    label: atlasTreeRootLabel(target),
+                    detail: tree.rootDetail || "",
+                    pct: "",
+                    children: tree.branches || []
+                };
+                const parts = [];
+                let badge = "";
+                let caption = "";
+                if (version === "auto") {
+                    badge = "系统自动生成图谱";
+                    if (tree.model) parts.push(`模型：${tree.model}`);
+                    if (tree.generated_at || tree.saved_at) parts.push(`生成于 ${tree.generated_at || tree.saved_at}`);
+                    if (Array.isArray(tree.source_ids) && tree.source_ids.length) parts.push(`依据：${tree.source_ids.join("、")}`);
+                    caption = "由 think 模型按留存来源重新读取原始资料生成，请以原始资料为准；系统自动生成版永久保留。";
+                } else {
+                    badge = "人工修改图谱";
+                    if (tree.updated_by) parts.push(`修改人：${tree.updated_by}`);
+                    if (tree.filename) parts.push(`文件：${tree.filename}`);
+                    if (tree.updated_at) parts.push(`保存于 ${tree.updated_at}`);
+                    caption = "人工版是在系统自动生成图谱基础上修改后单独保存的副本，不覆盖自动版。";
+                }
+                return {
+                    key: version,
+                    version,
+                    badge,
+                    meta: parts.join(" · "),
+                    html: renderAtlasTreeNodeHtml(root, 0),
+                    notes: Array.isArray(tree.notes) ? tree.notes : [],
+                    caption
+                };
+            };
+            const buildAtlasTreeInfo = (target, auto, manual) => {
+                const panels = [
+                    buildAtlasPanel(target, auto, "auto"),
+                    buildAtlasPanel(target, manual, "manual")
+                ].filter(Boolean);
+                if (!panels.length) return null;
+                return {
+                    type: "tree",
+                    dialogTitle: `疾病图谱 · ${target.title}`,
+                    title: `${target.title} · 分型树`,
+                    target,
+                    targetKey: target.key,
+                    panels,
+                    hasManual: !!manual,
+                    autoAtlasInfo: auto || null
+                };
+            };
+            const buildImageAtlasInfo = (target, registry) => ({
+                ...registry,
+                type: "image",
+                target,
+                targetKey: target.key,
+                dialogTitle: registry.dialogTitle || `疾病图谱 · ${target.title}`,
+                title: `${target.title} · ${registry.title || "分型图"}`
+            });
             const sanitizeAtlasFilename = (value) => String(value || "疾病图谱")
                 .replace(/[\\/:*?"<>|\r\n]+/g, "_").trim().slice(0, 120) || "疾病图谱";
-            const downloadAtlasInfo = async (target, info) => {
-                if (!target || !info || info.type !== "tree") return;
-                const auto = autoAtlasForTarget(target);
-                if (auto && auto.type === "tree") {
-                    try {
-                        await persistAtlasRecord(target, { auto });
-                    } catch (error) {
-                        console.warn("保存原始图谱失败", error);
-                    }
+            const downloadAtlasTree = async (target, tree, versionLabel) => {
+                if (!target || !tree) {
+                    ElMessage.warning("当前没有可下载的图谱");
+                    return;
                 }
-                const versionLabel = info.viewVersion === "manual" ? "人工" : "原始";
                 try {
                     const response = await fetch("/diseases/atlas/export", {
                         method: "POST",
@@ -2214,7 +2265,7 @@
                         body: JSON.stringify({
                             disease_name: atlasDiseaseName(),
                             title: target.title,
-                            tree: atlasTreeSnapshot(info)
+                            tree: atlasTreeSnapshot(tree)
                         })
                     });
                     if (!response.ok) throw new Error(await readErrorDetail(response, "下载图谱失败"));
@@ -2227,47 +2278,28 @@
             };
             const downloadAtlasVariant = async (header, variant, index) => {
                 const target = atlasVariantTarget(header, variant, index);
-                const info = buildAtlasInfoForTarget(target, manualAtlasOf(target.key) ? "manual" : "auto");
-                await downloadAtlasInfo(target, info);
+                const auto = storedAutoForTarget(target);
+                if (!auto) {
+                    ElMessage.warning("请先点击“疾病图谱”生成系统自动版");
+                    return;
+                }
+                await downloadAtlasTree(target, auto, "自动");
             };
             const downloadSingleAtlas = async (header) => {
                 const target = atlasSingleTarget(header);
                 if (!target) return;
-                const info = buildAtlasInfoForTarget(target, manualAtlasOf(target.key) ? "manual" : "auto");
-                await downloadAtlasInfo(target, info);
-            };
-            const downloadCurrentAtlas = async () => {
-                const info = atlasInfo.value;
-                if (!info || !info.target || info.type !== "tree") return;
-                await downloadAtlasInfo(info.target, info);
-            };
-            const switchAtlasVersion = (version) => {
-                const info = atlasInfo.value;
-                if (!info || !info.target) return;
-                const next = buildAtlasInfoForTarget(info.target, version);
-                if (next) revealAtlas(next);
-            };
-            const restoreAutoAtlas = async () => {
-                const info = atlasInfo.value;
-                if (!info || !info.target) return;
-                try {
-                    await ElMessageBox.confirm("将删除该变体的人工图谱，恢复为自动生成版本？", "恢复自动生成", {
-                        type: "warning", confirmButtonText: "确认恢复", cancelButtonText: "取消"
-                    });
-                } catch (error) {
+                const auto = storedAutoForTarget(target);
+                if (!auto) {
+                    ElMessage.warning("请先点击“疾病图谱”生成系统自动版");
                     return;
                 }
-                const target = info.target;
-                const auto = autoAtlasForTarget(target);
-                if (!auto) return;
-                try {
-                    await persistAtlasRecord(target, { auto, manual: null });
-                    const next = buildAtlasInfoForTarget(target, "auto");
-                    if (next) revealAtlas(next);
-                    ElMessage.success("已恢复自动生成版本");
-                } catch (error) {
-                    ElMessage.error(error.message || "恢复失败");
-                }
+                await downloadAtlasTree(target, auto, "自动");
+            };
+            const downloadPanelAtlas = async (version) => {
+                const info = atlasInfo.value;
+                if (!info || !info.target || info.type !== "tree") return;
+                const tree = version === "manual" ? storedManualForTarget(info.target) : storedAutoForTarget(info.target);
+                await downloadAtlasTree(info.target, tree, version === "manual" ? "人工" : "自动");
             };
             const handleAtlasUpload = async (target, event) => {
                 const input = event && event.target;
@@ -2278,9 +2310,9 @@
                     ElMessage.error("请上传 .xlsx 文件");
                     return;
                 }
-                const auto = autoAtlasForTarget(target);
-                if (!auto || auto.type !== "tree") {
-                    ElMessage.error("该图谱不支持人工修改");
+                const auto = storedAutoForTarget(target);
+                if (!auto) {
+                    ElMessage.warning("请先生成系统自动版，再在此基础上上传人工修改");
                     return;
                 }
                 try {
@@ -2300,65 +2332,164 @@
                         filename: file.name
                     });
                     if (atlasVisible.value && atlasInfo.value && atlasInfo.value.targetKey === target.key) {
-                        const next = buildAtlasInfoForTarget(target, "manual");
+                        const next = buildAtlasTreeInfo(target, storedAutoForTarget(target) || auto, storedManualForTarget(target));
                         if (next) revealAtlas(next);
                     }
                     const stats = parsed.stats || {};
-                    ElMessage.success(`上传成功，已应用为人工修改版本${stats.nodes ? `（${stats.nodes} 个节点）` : ""}`);
+                    ElMessage.success(`人工版已单独保存，自动版保持不变${stats.nodes ? `（${stats.nodes} 个节点）` : ""}`);
                 } catch (error) {
                     ElMessage.error(error.message || "上传人工图谱失败");
                 }
             };
             const uploadAtlasVariant = (header, variant, index, event) => handleAtlasUpload(atlasVariantTarget(header, variant, index), event);
             const uploadSingleAtlasFile = (header, event) => handleAtlasUpload(atlasSingleTarget(header), event);
-            const drawAtlasTreeLines = () => {
-                const holder = document.querySelector(".el-dialog .atlas-tree-holder");
-                const svg = holder ? holder.querySelector(".atlas-tree-lines") : null;
-                if (!holder || !svg) return;
-                const base = holder.getBoundingClientRect();
-                const paths = [];
-                const toLocal = (el) => {
-                    const rect = el.getBoundingClientRect();
-                    return {
-                        left: rect.left - base.left,
-                        right: rect.right - base.left,
-                        top: rect.top - base.top,
-                        bottom: rect.bottom - base.top
-                    };
+            const storeAutoAtlasLocally = (target, tree) => {
+                if (!result.value || !tree) return;
+                const records = { ...atlasRecordsMap() };
+                const existing = records[target.key] && typeof records[target.key] === "object" ? { ...records[target.key] } : {};
+                const nowIso = new Date().toISOString();
+                records[target.key] = {
+                    ...existing,
+                    title: target.title || existing.title || "",
+                    sources: Array.isArray(target.sources) ? target.sources : (Array.isArray(existing.sources) ? existing.sources : []),
+                    updated_at: nowIso,
+                    auto: atlasTreeSnapshot(tree, { saved_at: nowIso })
                 };
-                holder.querySelectorAll(".tb-children").forEach((childrenBox) => {
-                    const branch = childrenBox.parentElement;
-                    const parentNode = branch ? branch.querySelector(":scope > .tb-node") : null;
-                    const childNodes = Array.from(childrenBox.querySelectorAll(":scope > .tb-branch > .tb-node"));
-                    if (!parentNode || !childNodes.length) return;
-                    const parent = toLocal(parentNode);
-                    const parentY = parent.top + (parent.bottom - parent.top) / 2;
-                    const childRects = childNodes.map(toLocal);
-                    const childY = (rect) => rect.top + (rect.bottom - rect.top) / 2;
-                    const childLeft = Math.min(...childRects.map((rect) => rect.left));
-                    const busX = parent.right + Math.max(12, (childLeft - parent.right) / 2);
-                    paths.push(`M ${parent.right} ${parentY} H ${busX}`);
-                    paths.push(`M ${busX} ${childY(childRects[0])} V ${childY(childRects[childRects.length - 1])}`);
-                    childRects.forEach((rect) => {
-                        paths.push(`M ${busX} ${childY(rect)} H ${rect.left}`);
-                    });
+                result.value.atlas_records = records;
+                if (!savedId.value) writeAtlasLocalRecords(atlasDiseaseKey(), records);
+            };
+            const generateAutoAtlas = async (target) => {
+                const currentSources = result.value && Array.isArray(result.value.sources) ? result.value.sources : [];
+                const primaryIds = new Set(Array.isArray(target.sources) ? target.sources.map(String) : []);
+                const proportionIds = new Set();
+                const proportionVariants = result.value && result.value.field_variants
+                    ? result.value.field_variants["分型占比"] : null;
+                if (Array.isArray(proportionVariants)) {
+                    for (const item of proportionVariants) {
+                        if (item && Array.isArray(item.sources)) {
+                            item.sources.forEach(sid => proportionIds.add(String(sid)));
+                        }
+                    }
+                }
+                const mainProportionSources = result.value && result.value.field_sources
+                    ? result.value.field_sources["分型占比"] : null;
+                if (Array.isArray(mainProportionSources)) {
+                    mainProportionSources.forEach(sid => proportionIds.add(String(sid)));
+                }
+                const sources = currentSources
+                    .filter(source => source && source.id && (
+                        source.used !== false || primaryIds.has(String(source.id)) || proportionIds.has(String(source.id))
+                    ))
+                    .map(source => ({
+                        id: source.id,
+                        title: source.title || "",
+                        url: source.url || "",
+                        kind: source.kind || "web_search",
+                        site_name: source.site_name || "",
+                        date: source.date || ""
+                    }));
+                if (!sources.length) throw new Error("当前结果没有留存的来源链接，无法生成图谱");
+                const response = await apiJson("/diseases/atlas/generate", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        disease_name: atlasDiseaseName(),
+                        mode: target.mode || (target.kind === "single" ? "single" : "variant"),
+                        variant_title: target.title,
+                        primary_sources: Array.isArray(target.sources) ? target.sources : [],
+                        proportion_sources: Array.from(proportionIds),
+                        draft_text: target.text,
+                        sources
+                    })
                 });
-                const width = Math.max(1, holder.scrollWidth);
-                const height = Math.max(1, holder.scrollHeight);
-                svg.setAttribute("width", width);
-                svg.setAttribute("height", height);
-                svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-                while (svg.firstChild) svg.removeChild(svg.firstChild);
+                const tree = normalizeAtlasTree(response && response.tree);
+                if (!tree || tree.generator !== "think") throw new Error("think 模型返回的图谱结果不完整");
+                if (Array.isArray(response.warnings) && response.warnings.length) {
+                    const extra = response.warnings
+                        .filter(item => item && !String(item).startsWith("已过滤"))
+                        .map(item => `资料提示：${item}`);
+                    if (extra.length) tree.notes = [...(tree.notes || []), ...extra].slice(0, 100);
+                }
+                try {
+                    await persistAtlasRecord(target, { auto: tree });
+                } catch (error) {
+                    console.warn("保存自动图谱失败", error);
+                    storeAutoAtlasLocally(target, tree);
+                }
+                return storedAutoForTarget(target) || tree;
+            };
+            const revealAtlasLoading = (target) => {
+                atlasInfo.value = {
+                    type: "loading",
+                    dialogTitle: `疾病图谱 · ${target.title}`,
+                    title: `${target.title} · 正在生成`,
+                    message: "正在按留存来源重新读取原始资料，并由 think 模型生成图谱…",
+                    target,
+                    targetKey: target.key
+                };
+                atlasZoom.value = 100;
+                atlasVisible.value = true;
+            };
+            const revealAtlasError = (target, message) => {
+                atlasInfo.value = {
+                    type: "error",
+                    dialogTitle: `疾病图谱 · ${target.title}`,
+                    title: `${target.title} · 生成失败`,
+                    message: message || "疾病图谱生成失败，请稍后重试",
+                    target,
+                    targetKey: target.key
+                };
+                atlasVisible.value = true;
+            };
+            const drawAtlasTreeLines = () => {
                 const ns = "http://www.w3.org/2000/svg";
-                paths.forEach((d) => {
-                    const path = document.createElementNS(ns, "path");
-                    path.setAttribute("d", d);
-                    path.setAttribute("fill", "none");
-                    path.setAttribute("stroke", "#4f7fd8");
-                    path.setAttribute("stroke-width", "2");
-                    path.setAttribute("stroke-linecap", "round");
-                    path.setAttribute("stroke-linejoin", "round");
-                    svg.appendChild(path);
+                document.querySelectorAll(".el-dialog .atlas-tree-holder").forEach((holder) => {
+                    const svg = holder.querySelector(".atlas-tree-lines");
+                    if (!holder || !svg) return;
+                    const base = holder.getBoundingClientRect();
+                    const paths = [];
+                    const toLocal = (el) => {
+                        const rect = el.getBoundingClientRect();
+                        return {
+                            left: rect.left - base.left,
+                            right: rect.right - base.left,
+                            top: rect.top - base.top,
+                            bottom: rect.bottom - base.top
+                        };
+                    };
+                    holder.querySelectorAll(".tb-children").forEach((childrenBox) => {
+                        const branch = childrenBox.parentElement;
+                        const parentNode = branch ? branch.querySelector(":scope > .tb-node") : null;
+                        const childNodes = Array.from(childrenBox.querySelectorAll(":scope > .tb-branch > .tb-node"));
+                        if (!parentNode || !childNodes.length) return;
+                        const parent = toLocal(parentNode);
+                        const parentY = parent.top + (parent.bottom - parent.top) / 2;
+                        const childRects = childNodes.map(toLocal);
+                        const childY = (rect) => rect.top + (rect.bottom - rect.top) / 2;
+                        const childLeft = Math.min(...childRects.map((rect) => rect.left));
+                        const busX = parent.right + Math.max(12, (childLeft - parent.right) / 2);
+                        paths.push(`M ${parent.right} ${parentY} H ${busX}`);
+                        paths.push(`M ${busX} ${childY(childRects[0])} V ${childY(childRects[childRects.length - 1])}`);
+                        childRects.forEach((rect) => {
+                            paths.push(`M ${busX} ${childY(rect)} H ${rect.left}`);
+                        });
+                    });
+                    const width = Math.max(1, holder.scrollWidth);
+                    const height = Math.max(1, holder.scrollHeight);
+                    svg.setAttribute("width", width);
+                    svg.setAttribute("height", height);
+                    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+                    while (svg.firstChild) svg.removeChild(svg.firstChild);
+                    paths.forEach((d) => {
+                        const path = document.createElementNS(ns, "path");
+                        path.setAttribute("d", d);
+                        path.setAttribute("fill", "none");
+                        path.setAttribute("stroke", "#4f7fd8");
+                        path.setAttribute("stroke-width", "2");
+                        path.setAttribute("stroke-linecap", "round");
+                        path.setAttribute("stroke-linejoin", "round");
+                        svg.appendChild(path);
+                    });
                 });
             };
             const revealAtlas = (info) => {
@@ -2370,16 +2501,46 @@
                     setTimeout(drawAtlasTreeLines, 120);
                 });
             };
+            const openAtlasTarget = async (target) => {
+                if (!target) return;
+                const registry = registryAtlasForTarget(target);
+                if (registry) {
+                    revealAtlas(buildImageAtlasInfo(target, registry));
+                    return;
+                }
+                let auto = storedAutoForTarget(target);
+                if (auto) {
+                    const info = buildAtlasTreeInfo(target, auto, storedManualForTarget(target));
+                    if (info) {
+                        revealAtlas(info);
+                        return;
+                    }
+                }
+                revealAtlasLoading(target);
+                try {
+                    auto = await generateAutoAtlas(target);
+                    const info = buildAtlasTreeInfo(target, auto, storedManualForTarget(target));
+                    if (!info) throw new Error("图谱生成结果为空");
+                    revealAtlas(info);
+                } catch (error) {
+                    console.warn("生成疾病图谱失败", error);
+                    const message = (error && error.message) || "疾病图谱生成失败，请稍后重试";
+                    revealAtlasError(target, message);
+                    ElMessage.error(message);
+                }
+            };
             const openAtlas = (header, variant, index) => {
                 const target = atlasVariantTarget(header, variant, index);
-                const info = buildAtlasInfoForTarget(target, manualAtlasOf(target.key) ? "manual" : "auto");
-                if (info) revealAtlas(info);
+                openAtlasTarget(target);
             };
             const openSingleAtlas = (header) => {
                 const target = atlasSingleTarget(header);
                 if (!target) return;
-                const info = buildAtlasInfoForTarget(target, manualAtlasOf(target.key) ? "manual" : "auto");
-                if (info) revealAtlas(info);
+                openAtlasTarget(target);
+            };
+            const retryAtlas = () => {
+                const info = atlasInfo.value;
+                if (info && info.target && info.type === "error") openAtlasTarget(info.target);
             };
             const zoomAtlas = (delta) => {
                 atlasZoom.value = Math.max(100, Math.min(300, atlasZoom.value + Number(delta || 0)));
@@ -2395,17 +2556,6 @@
                     setTimeout(drawAtlasTreeLines, 40);
                 });
             };
-            const atlasTreeHtml = computed(() => {
-                const info = atlasInfo.value;
-                if (!info || info.type !== "tree") return "";
-                const root = {
-                    label: info.rootLabel || info.title || "疾病分型",
-                    detail: info.rootDetail || "",
-                    pct: "",
-                    children: info.branches || []
-                };
-                return renderAtlasTreeNodeHtml(root, 0);
-            });
             const splitDrugNames = (text) => String(text ?? "")
                 .split(/[;；、,，\r\n]+/)
                 .map((item) => item.trim())
@@ -2776,9 +2926,9 @@
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
                 refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
                 refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
-                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, atlasTreeHtml, zoomAtlas, resetAtlasZoom,
+                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom, retryAtlas,
                 hasEditableAtlasVariant, hasEditableSingleAtlas, downloadAtlasVariant, uploadAtlasVariant, downloadSingleAtlas, uploadSingleAtlasFile,
-                downloadCurrentAtlas, switchAtlasVersion, restoreAutoAtlas,
+                downloadPanelAtlas,
                 treatmentDrugNames, variantDrugNames, drugSearchUrl,
                 saveResult, exportCurrent, switchSearch, openLibrary, backToLibrary, loadList,
                 openDetail, updateRow, updateFromDetail, updateLabel, statusType, removeRow, exportSaved, downloadTemplate,

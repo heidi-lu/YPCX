@@ -572,3 +572,74 @@ def test_atlas_export_import_and_manual_save(admin_client):
     assert bad_file.status_code == 400
     bad_tree = admin_client.post("/diseases/atlas/export", json={"tree": {"branches": []}})
     assert bad_tree.status_code == 400
+
+
+def test_generate_atlas_endpoint_and_keep_generator_metadata(admin_client, monkeypatch):
+    import disease_routes
+
+    called = {}
+
+    def fake_generate(disease_name, mode, variant_title, primary_sources, proportion_sources, draft_text, sources):
+        called.update(
+            {
+                "disease_name": disease_name,
+                "mode": mode,
+                "variant_title": variant_title,
+                "primary_sources": primary_sources,
+                "proportion_sources": proportion_sources,
+                "draft_text": draft_text,
+                "sources": sources,
+            }
+        )
+        return {
+            "ok": True,
+            "tree": {
+                "branches": [{"label": "经典型霍奇金淋巴瘤", "pct": "", "detail": "", "children": []}],
+                "rootDetail": "按原始资料生成",
+                "notes": [],
+                "generator": "think",
+                "model": "qwen3.8-flash",
+                "generated_at": "2026-12-29T12:00:00",
+                "source_ids": ["S1"],
+            },
+            "model": "qwen3.8-flash",
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(disease_routes, "generate_disease_atlas", fake_generate)
+    response = admin_client.post(
+        "/diseases/atlas/generate",
+        json={
+            "disease_name": "淋巴瘤",
+            "mode": "overview",
+            "variant_title": "总览分型",
+            "primary_sources": ["S1"],
+            "proportion_sources": ["S2"],
+            "draft_text": "草稿",
+            "sources": [{"id": "S1", "title": "来源", "url": "https://example.com", "kind": "web_search"}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert called["disease_name"] == "淋巴瘤"
+    assert called["mode"] == "overview"
+    assert called["primary_sources"] == ["S1"]
+    assert called["proportion_sources"] == ["S2"]
+    assert response.json()["tree"]["generator"] == "think"
+
+    created = admin_client.post("/diseases", json={"疾病名称": f"{PREFIX}图谱接口测试"})
+    disease_id = created.json()["疾病ID"]
+    saved = admin_client.post(
+        f"/diseases/{disease_id}/atlas",
+        json={
+            "variant_key": "v1_thinktest",
+            "title": "总览分型",
+            "sources": ["S1"],
+            "auto": response.json()["tree"],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    record = admin_client.get(f"/diseases/{disease_id}").json()["display_snapshot"]["atlas_records"]["v1_thinktest"]
+    assert record["auto"]["generator"] == "think"
+    assert record["auto"]["model"] == "qwen3.8-flash"
+    assert record["auto"]["source_ids"] == ["S1"]
+    assert "manual" not in record

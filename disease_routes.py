@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from auth import actor_snapshot, require_admin, require_user, write_audit
 from db import get_db
+from disease_atlas import DiseaseAtlasError, generate_disease_atlas
 from disease_search import DiseaseSearchError, run_disease_search
 from disease_schema import (
     EPIDEMIOLOGY_HEADERS,
@@ -431,7 +432,21 @@ def _clean_atlas_tree(raw: object) -> dict:
     if not isinstance(notes_raw, list):
         raise ValueError("图谱备注格式不正确")
     notes = [_atlas_cell_text(item)[:1000] for item in notes_raw if _atlas_cell_text(item)]
-    return {"branches": cleaned, "rootDetail": root_detail, "notes": notes[:100]}
+    cleaned_tree = {"branches": cleaned, "rootDetail": root_detail, "notes": notes[:100]}
+    for key, limit in (("generator", 40), ("model", 100), ("generated_at", 40)):
+        value = _atlas_cell_text(raw.get(key))
+        if value:
+            cleaned_tree[key] = value[:limit]
+    source_ids = raw.get("source_ids")
+    if isinstance(source_ids, list):
+        ids: list[str] = []
+        for sid in source_ids:
+            sid = str(sid or "").strip()
+            if re.fullmatch(r"S\d{1,3}", sid) and sid not in ids:
+                ids.append(sid)
+        if ids:
+            cleaned_tree["source_ids"] = ids[:40]
+    return cleaned_tree
 
 
 def _atlas_export_rows(tree: dict) -> tuple[list[tuple[list[str], str, str]], int]:
@@ -876,6 +891,27 @@ async def export_disease_atlas(payload: dict, _user=Depends(require_user)):
         media_type=XLSX_MEDIA,
         headers={"Content-Disposition": 'attachment; filename="disease_atlas.xlsx"'},
     )
+
+
+@router.post("/diseases/atlas/generate")
+async def generate_atlas(payload: dict, _user=Depends(require_user)):
+    """点击图谱时重读已留存的来源链接，由 think 模型按原始资料生成图谱（不写库）。"""
+    try:
+        result = await run_in_threadpool(
+            generate_disease_atlas,
+            payload.get("disease_name"),
+            payload.get("mode"),
+            payload.get("variant_title"),
+            payload.get("primary_sources") or [],
+            payload.get("proportion_sources") or [],
+            payload.get("draft_text"),
+            payload.get("sources") or [],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except DiseaseAtlasError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return result
 
 
 @router.post("/diseases/atlas/import")
