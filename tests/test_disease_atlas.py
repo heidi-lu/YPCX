@@ -30,29 +30,60 @@ def _evidence():
     ]
 
 
-def test_atlas_messages_use_raw_evidence_and_mark_draft_untrusted():
+def _baseline_tree():
+    return {
+        "branches": [
+            {
+                "label": "浆液性肿瘤",
+                "pct": "",
+                "detail": "",
+                "children": [
+                    {"label": "高级别浆液性癌", "pct": "", "detail": "", "children": []},
+                    {"label": "低级别浆液性癌", "pct": "", "detail": "", "children": []},
+                ],
+            }
+        ],
+        "rootDetail": "完整结构",
+        "notes": [],
+    }
+
+
+def test_knowledge_prompt_requires_complete_structure_not_simplified():
+    messages = disease_atlas.build_atlas_knowledge_messages("卵巢癌", "overview", "总览分型")
+    system = messages[0]["content"]
+    user = messages[1]["content"]
+    assert "不得简化" in system
+    assert "具体实体/亚型" in system
+    assert "不能只在 detail 中用顿号罗列" in system
+    assert "pct 必须是空字符串" in system
+    assert "不得简化" in user
+    assert "即使标题含“总览/概览”" in user
+
+
+def test_annotation_messages_keep_full_structure_and_raw_evidence():
     messages = disease_atlas.build_atlas_messages(
         "卵巢癌",
         "overview",
         "总览分型",
         ["S1"],
         [],
-        "待核验草稿：交界性肿瘤属于恶性。",
         _evidence(),
+        _baseline_tree(),
     )
     assert messages[0]["role"] == "system"
-    assert "资深医学分类学专家" in messages[0]["content"]
-    assert "不要照抄" in messages[0]["content"]
+    assert "第二步：资料校准与占比标注" in messages[0]["content"]
+    assert "不得简化" in messages[0]["content"]
+    assert "必须返回包含全部节点的完整最终树 JSON" in messages[0]["content"]
     assert "最新权威指南" in messages[0]["content"]
-    assert "公认医学知识补全分类结构" in messages[0]["content"]
     assert "不得根据模型知识或记忆填写任何百分比" in messages[0]["content"]
     assert "图谱给用户看的文字不得出现来源编号" in messages[0]["content"]
     user = messages[1]["content"]
+    assert "第一步生成的完整基础图谱" in user
+    assert "高级别浆液性癌" in user
+    assert "必须保留全部节点，不得简化" in user
     assert "[S1] 标题：WHO 分类原文" in user
     assert "日期：2020" in user
     assert "高级别浆液性癌约占70%～80%" in user
-    assert "待核验草稿" in user
-    assert "不是标准答案" in user
 
 
 def test_clean_generated_tree_verifies_pct_against_cited_raw_sources():
@@ -180,30 +211,22 @@ def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
         }
 
     def fake_chat(messages, **kwargs):
-        calls["messages"] = messages
-        calls["kwargs"] = kwargs
-        payload = {
-            "branches": [
-                {
-                    "label": "浆液性癌",
-                    "pct": "",
-                    "detail": "",
-                    "sources": ["S1"],
-                    "children": [
-                        {"label": "高级别浆液性癌", "pct": "70%-80%", "sources": ["S1"], "children": []},
-                        {"label": "低级别浆液性癌", "pct": "5%-10%", "sources": ["S1"], "children": []},
-                    ],
-                }
-            ],
-            "rootDetail": "按原始资料生成",
-            "notes": ["占比口径：占上皮性卵巢癌"],
-        }
+        calls.setdefault("rounds", []).append({"messages": messages, "kwargs": kwargs})
+        if "第二步：资料校准与占比标注" in messages[0]["content"]:
+            payload = _baseline_tree()
+            payload["branches"][0]["children"][0]["pct"] = "70%-80%"
+            payload["branches"][0]["children"][0]["sources"] = ["S1"]
+            payload["branches"][0]["children"][1]["pct"] = "5%-10%"
+            payload["branches"][0]["children"][1]["sources"] = ["S1"]
+            payload["notes"] = ["占比口径：占上皮性卵巢癌"]
+        else:
+            payload = _baseline_tree()
         return SimpleNamespace(
             text=json.dumps(payload, ensure_ascii=False),
             provider="qwen",
             model="qwen3.7-plus",
             usage={"prompt_tokens": 100, "completion_tokens": 50, "reasoning_tokens": 20},
-            latency_ms=1234,
+            latency_ms=1000,
         )
 
     monkeypatch.setattr(disease_atlas.disease_search, "_fetch_provided_source", fake_fetch)
@@ -218,17 +241,62 @@ def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
         sources,
     )
     assert calls["fetched_url"] == "https://example.com/article"
-    assert "原始资料：高级别浆液性癌约占70%~80%" in calls["messages"][1]["content"]
-    assert calls["kwargs"]["stage"] == "think"
-    assert calls["kwargs"]["thinking"] is True
-    assert calls["kwargs"]["thinking_budget"] == disease_atlas.ATLAS_THINKING_BUDGET
-    assert calls["kwargs"]["json_mode"] is True
+    assert len(calls["rounds"]) == 2
+    first, second = calls["rounds"]
+    assert "第二步" not in first["messages"][0]["content"]
+    assert first["kwargs"]["stage"] == "think"
+    assert first["kwargs"]["thinking"] is True
+    assert first["kwargs"]["thinking_budget"] == disease_atlas.ATLAS_THINKING_BUDGET
+    assert first["kwargs"]["json_mode"] is True
+    assert "第二步：资料校准与占比标注" in second["messages"][0]["content"]
+    assert "原始资料：高级别浆液性癌约占70%~80%" in second["messages"][1]["content"]
+    assert "高级别浆液性癌" in second["messages"][1]["content"]
+    assert second["kwargs"]["thinking_budget"] == disease_atlas.ATLAS_ANNOTATION_THINKING_BUDGET
     assert result["ok"] is True
     assert result["tree"]["branches"][0]["children"][0]["pct"] == "70%-80%"
     assert result["tree"]["generator"] == "think"
+    assert result["tree"]["atlas_version"] == disease_atlas.ATLAS_ALGORITHM_VERSION
     assert result["tree"]["model"] == "qwen3.7-plus"
     assert result["tree"]["source_ids"] == ["S1"]
     assert result["source_ids"] == ["S1"]
+    assert result["used_source_annotation"] is True
+    assert result["latency_ms"] == 2000
+
+
+def test_generate_atlas_falls_back_to_full_baseline_if_annotation_simplifies(monkeypatch):
+    sources = [{"id": "S1", "title": "来源", "url": "https://example.com/a", "kind": "web_search"}]
+    full = _baseline_tree()
+    simplified = {
+        "branches": [{"label": "浆液性肿瘤", "pct": "", "detail": "", "sources": [], "children": []}],
+        "rootDetail": "",
+        "notes": [],
+    }
+    calls = {"n": 0}
+
+    def fake_fetch(url):
+        return {"ok": True, "title": "来源", "text": "高级别浆液性癌约占70%~80%，低级别浆液性癌约占5%~10%。"}
+
+    def fake_chat(messages, **kwargs):
+        calls["n"] += 1
+        payload = full if calls["n"] == 1 else simplified
+        return SimpleNamespace(
+            text=json.dumps(payload, ensure_ascii=False),
+            provider="qwen",
+            model="qwen3.7-plus",
+            usage={"prompt_tokens": 10, "completion_tokens": 5, "reasoning_tokens": 2},
+            latency_ms=100,
+        )
+
+    monkeypatch.setattr(disease_atlas.disease_search, "_fetch_provided_source", fake_fetch)
+    monkeypatch.setattr(disease_atlas.llm_client, "chat", fake_chat)
+    result = disease_atlas.generate_disease_atlas(
+        "卵巢癌", "overview", "总览分型", ["S1"], [], "草稿", sources
+    )
+    assert calls["n"] == 2
+    assert result["tree"]["branches"][0]["children"][0]["label"] == "高级别浆液性癌"
+    assert result["tree"]["branches"][0]["children"][0]["pct"] == ""
+    assert result["used_source_annotation"] is False
+    assert any("完整性校验" in note for note in result["tree"]["notes"])
 
 
 def test_load_atlas_evidence_reports_failed_links(monkeypatch):

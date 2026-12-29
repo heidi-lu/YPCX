@@ -815,7 +815,7 @@
             <div v-if="atlasInfo.type === 'loading'" class="atlas-loading-state">
                 <span class="atlas-spinner"></span>
                 <div class="atlas-loading-title">{{ atlasInfo.message }}</div>
-                <div class="atlas-loading-hint">正在按留存来源重新读取原始资料，并由 think 模型生成；首次通常需要几十秒到几分钟。</div>
+                <div class="atlas-loading-hint">正在生成完整分类结构，再按最新检索资料校准并标注占比；首次通常需要约 3～5 分钟。</div>
             </div>
             <div v-else-if="atlasInfo.type === 'error'" class="atlas-error-state">
                 <div class="atlas-error-message">{{ atlasInfo.message }}</div>
@@ -2102,6 +2102,7 @@
                 for (const key of ["generator", "model", "generated_at"]) {
                     if (raw[key]) tree[key] = String(raw[key]);
                 }
+                if (raw.atlas_version !== undefined) tree.atlas_version = Number(raw.atlas_version) || raw.atlas_version;
                 if (Array.isArray(raw.source_ids) && raw.source_ids.length) tree.source_ids = raw.source_ids.map(String);
                 if (raw.saved_at) tree.saved_at = raw.saved_at;
                 if (raw.updated_at) tree.updated_at = raw.updated_at;
@@ -2113,7 +2114,7 @@
                 if (!target) return null;
                 const record = getAtlasRecord(target.key);
                 const auto = normalizeAtlasTree(record && record.auto);
-                return auto && auto.generator === "think" ? auto : null;
+                return auto && auto.generator === "think" && Number(auto.atlas_version) >= 2 ? auto : null;
             };
             const storedManualForTarget = (target) => {
                 if (!target) return null;
@@ -2158,6 +2159,7 @@
                 rootDetail: (source && source.rootDetail) || "",
                 notes: Array.isArray(source && source.notes) ? source.notes : [],
                 ...(source && source.generator ? { generator: source.generator } : {}),
+                ...(source && source.atlas_version !== undefined ? { atlas_version: source.atlas_version } : {}),
                 ...(source && source.model ? { model: source.model } : {}),
                 ...(source && source.generated_at ? { generated_at: source.generated_at } : {}),
                 ...(source && Array.isArray(source.source_ids) && source.source_ids.length ? { source_ids: source.source_ids } : {}),
@@ -2229,7 +2231,7 @@
                     badge = "系统自动生成图谱";
                     if (tree.model) parts.push(`模型：${tree.model}`);
                     if (tree.generated_at || tree.saved_at) parts.push(`生成于 ${tree.generated_at || tree.saved_at}`);
-                    caption = "由 think 模型综合最新检索资料与公认医学知识生成；分类结构可由模型知识补全，百分比仅来自可核对的原始资料，具体以最新权威指南为准。系统自动生成版永久保留。";
+                    caption = `由 ${tree.model || "AI 模型"} 综合最新检索资料与公认医学知识生成；分类结构可由模型知识补全，百分比仅来自可核对的原始资料，具体以最新权威指南为准。系统自动生成版永久保留。`;
                 } else {
                     badge = "人工修改图谱";
                     if (tree.updated_by) parts.push(`修改人：${tree.updated_by}`);
@@ -2424,7 +2426,7 @@
                     })
                 });
                 const tree = normalizeAtlasTree(response && response.tree);
-                if (!tree || tree.generator !== "think") throw new Error("think 模型返回的图谱结果不完整");
+                if (!tree || tree.generator !== "think" || Number(tree.atlas_version) < 2) throw new Error("完整图谱生成结果不完整");
                 if (Array.isArray(response.warnings) && response.warnings.length) {
                     console.info("图谱生成提示", response.warnings);
                 }
@@ -2441,7 +2443,7 @@
                     type: "loading",
                     dialogTitle: `疾病图谱 · ${target.title}`,
                     title: `${target.title} · 正在生成`,
-                    message: "正在按留存来源重新读取原始资料，并由 think 模型生成图谱…",
+                    message: "正在生成完整分类结构，并核对最新检索资料与占比…",
                     target,
                     targetKey: target.key
                 };

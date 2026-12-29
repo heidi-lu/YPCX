@@ -437,6 +437,9 @@ def _clean_atlas_tree(raw: object) -> dict:
         value = _atlas_cell_text(raw.get(key))
         if value:
             cleaned_tree[key] = value[:limit]
+    version = _atlas_cell_text(raw.get("atlas_version"))
+    if version.isdigit():
+        cleaned_tree["atlas_version"] = int(version)
     source_ids = raw.get("source_ids")
     if isinstance(source_ids, list):
         ids: list[str] = []

@@ -598,6 +598,7 @@ def test_generate_atlas_endpoint_and_keep_generator_metadata(admin_client, monke
                 "rootDetail": "按原始资料生成",
                 "notes": [],
                 "generator": "think",
+                "atlas_version": 2,
                 "model": "qwen3.8-flash",
                 "generated_at": "2026-12-29T12:00:00",
                 "source_ids": ["S1"],
@@ -640,6 +641,7 @@ def test_generate_atlas_endpoint_and_keep_generator_metadata(admin_client, monke
     assert saved.status_code == 200, saved.text
     record = admin_client.get(f"/diseases/{disease_id}").json()["display_snapshot"]["atlas_records"]["v1_thinktest"]
     assert record["auto"]["generator"] == "think"
+    assert record["auto"]["atlas_version"] == 2
     assert record["auto"]["model"] == "qwen3.8-flash"
     assert record["auto"]["source_ids"] == ["S1"]
     assert "manual" not in record

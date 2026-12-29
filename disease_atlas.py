@@ -19,6 +19,7 @@ import disease_search
 import drug_pdf_text
 import llm_client
 import usage_store
+from config import THINK_MODEL
 from disease_sources import DISEASE_SOURCES
 from guideline_library import GUIDELINES
 
@@ -42,6 +43,39 @@ MAX_NOTES = 100
 MAX_DRAFT_CHARS = 16000
 MAX_ATLAS_EVIDENCE_CHARS = 22000
 ATLAS_THINKING_BUDGET = 8192
+ATLAS_ANNOTATION_THINKING_BUDGET = 2048
+ATLAS_ALGORITHM_VERSION = 2
+
+ATLAS_KNOWLEDGE_SYSTEM_PROMPT = """你是一名资深医学分类学专家。请依据你训练中掌握的公认、最新权威分类知识（优先最新 WHO 分类、权威指南、行业共识和标准教科书），生成该疾病当前最标准、最完整的分类图谱。即使 clicked_title 含有“总览/概览”，也必须给出完整图谱，不得简化。严格只输出一个 JSON 对象，不要输出 Markdown、代码块或解释。
+
+要求：
+1. 完整到具体实体/亚型：从大类、亚类到具体疾病或病理亚型逐级展开。每个具体实体各自成为独立节点，不能把多个实体合并到一个节点，也不能只在 detail 中用顿号罗列来代替子节点。不要只列最常见的类型而省略其他公认大类。
+2. 如果疾病是肿瘤且标题指向 WHO/权威肿瘤分类，必须覆盖该分类体系中适用的大类并逐类展开：上皮性肿瘤（含各组织学类型的良性/交界性/恶性具体亚型、其他癌）、间叶肿瘤、混合性上皮-间叶肿瘤、性索-间质肿瘤（纯间质、纯性索、混合性及各自亚型）、生殖细胞肿瘤（含成熟/未成熟畸胎瘤、无性细胞瘤、卵黄囊瘤、胚胎性癌、绒毛膜癌、混合性生殖细胞肿瘤及单胚层畸胎瘤/皮样囊肿来源肿瘤）、生殖细胞-性索-间质肿瘤、杂类肿瘤、瘤样病变（注明不是真性肿瘤）、转移性肿瘤等。有良性/交界性/恶性分层的，三类都要展开到具体实体，不能只给大类。
+3. 不得留空壳：只输出能实际展开的节点；不要生成只有大类名称却没有 children 的节点（真正无需下级的实体叶子除外）。不确定的极罕见细枝末节可以省略，但公认的主要类别和常见亚型不能省略。
+4. 遵守 clicked_title 指定的分类体系/版本；不得把互不相容的分类体系混拼；同义名合并；带限定词的名称保持完整；不要把“等”“……”或“其他”单独做成节点。
+5. 本步骤只做完整分类结构：所有节点的 pct 必须是空字符串，sources 必须是空数组 []。不要去猜百分比，占比由下一步读取检索资料后再标注。
+6. rootDetail 写简短说明；notes 写分类标准或版本说明；不要重复疾病名根节点；不要输出空节点。
+
+输出格式：
+{
+  "branches": [
+    {
+      "label": "节点名称",
+      "pct": "",
+      "detail": "",
+      "sources": [],
+      "children": []
+    }
+  ],
+  "rootDetail": "",
+  "notes": []
+}"""
+
+ATLAS_ANNOTATION_GUARD = """【第二步：资料校准与占比标注】
+你正在审核第一步生成的“基础完整图谱”。必须遵守：
+1. 首要任务是保留完整结构：不得简化、不要删减大类或具体亚型，不要因为检索资料没提到某个类别就删除它，也不要把多个节点合并。必须返回包含全部节点的完整最终树 JSON，不能只输出修改项。
+2. 只有检索到的最新权威指南/WHO/共识明确指出基础图谱某处需要更新时，才修改相应分类/命名；最新指南优先于模型知识。旧百科、科普和普通网页没有提到某类别，不构成删除理由。
+3. 百分比只能来自检索资料原文，不能根据模型记忆补；非空 pct 必须附实际支持它的 sources；没有可核对来源的 pct 留空。其他标注、格式和来源编号隐藏要求继续遵守。"""
 
 ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责综合原始检索资料和公认医学知识，生成该疾病当前最标准、最完整、最实用的疾病分类图谱。检索模型已经生成的草稿只是待审核线索，可能有错误、遗漏或混用口径；不要照抄，也不要被它限制。
 
@@ -394,15 +428,7 @@ def _source_kind_label(kind: str) -> str:
     }.get(kind, "参考资料")
 
 
-def build_atlas_messages(
-    disease_name: str,
-    mode: str,
-    variant_title: str,
-    primary_sources: list[str],
-    proportion_sources: list[str],
-    draft_text: str,
-    evidence: list[dict],
-) -> list[dict]:
+def _evidence_blocks(evidence: list[dict]) -> list[str]:
     blocks: list[str] = []
     for source in evidence:
         lines = [
@@ -416,6 +442,37 @@ def build_atlas_messages(
             lines.append(f"日期：{source['date']}")
         lines.extend(["正文：", str(source.get("text") or "")])
         blocks.append("\n".join(lines))
+    return blocks
+
+
+def build_atlas_knowledge_messages(disease_name: str, mode: str, variant_title: str) -> list[dict]:
+    task = json.dumps(
+        {"mode": mode, "clicked_title": variant_title, "requirement": "完整图谱，不简化"},
+        ensure_ascii=False,
+        indent=2,
+    )
+    user = f"""疾病名称：{disease_name}
+
+【本次生成对象】
+{task}
+
+请依据你掌握的公认最新权威分类知识生成完整图谱并只返回 JSON。即使标题含“总览/概览”，也必须展开到大类和具体亚型，不得简化。"""
+    return [
+        {"role": "system", "content": ATLAS_KNOWLEDGE_SYSTEM_PROMPT},
+        {"role": "user", "content": user},
+    ]
+
+
+def build_atlas_messages(
+    disease_name: str,
+    mode: str,
+    variant_title: str,
+    primary_sources: list[str],
+    proportion_sources: list[str],
+    evidence: list[dict],
+    baseline_tree: dict,
+) -> list[dict]:
+    blocks = _evidence_blocks(evidence)
     task = json.dumps(
         {
             "mode": mode,
@@ -426,23 +483,21 @@ def build_atlas_messages(
         ensure_ascii=False,
         indent=2,
     )
-    draft = str(draft_text or "").strip()
-    if len(draft) > MAX_DRAFT_CHARS:
-        draft = draft[:MAX_DRAFT_CHARS] + "\n……（草稿后文已截断）"
+    baseline = json.dumps(baseline_tree, ensure_ascii=False, separators=(",", ":"))
     user = f"""疾病名称：{disease_name}
 
-【本次生成对象】
+【本次校准对象】
 {task}
 
-【检索模型生成的待核验草稿（可能错误、遗漏或混用口径，不是标准答案）】
-{draft}
+【第一步生成的完整基础图谱（必须保留全部节点，不得简化）】
+{baseline}
 
 【原始检索资料（根据留存的来源链接重新读取；用于识别最新权威指南、核对事实和占比）】
 {chr(10).join(blocks)}
 
-请先判断资料中最新、最权威的指南/WHO/共识，再结合你掌握的公认医学知识生成最标准、最完整的疾病图谱；模型知识可以补全分类结构，但占比只能来自上述资料原文。图上文字不要出现来源编号，只返回 JSON。"""
+请在不删减基础图谱任何大类或具体亚型的前提下，依据资料中最新权威指南核对/更新必要内容，并仅从上述资料原文标注占比；没有可核对来源的 pct 留空。返回包含全部节点的完整最终图谱 JSON，图上文字不要出现来源编号。"""
     return [
-        {"role": "system", "content": ATLAS_SYSTEM_PROMPT},
+        {"role": "system", "content": f"{ATLAS_ANNOTATION_GUARD}\n\n{ATLAS_SYSTEM_PROMPT}"},
         {"role": "user", "content": user},
     ]
 
@@ -462,7 +517,9 @@ def _percentage_tokens(text: object) -> list[str]:
     return re.findall(r"\d+(?:\.\d+)?%(?:~?\d+(?:\.\d+)?%)?", normalized)
 
 
-def _source_ref_pattern(valid_ids: set[str]) -> re.Pattern:
+def _source_ref_pattern(valid_ids: set[str]) -> re.Pattern | None:
+    if not valid_ids:
+        return None
     alternatives = "|".join(re.escape(sid) for sid in sorted(valid_ids, key=len, reverse=True))
     return re.compile(
         rf"(?:(?:来源|依据|来自|据|见|参考)\s*[:：]?\s*)?"
@@ -472,8 +529,8 @@ def _source_ref_pattern(valid_ids: set[str]) -> re.Pattern:
     )
 
 
-def _strip_source_labels(text: object, pattern: re.Pattern) -> str:
-    value = pattern.sub("", str(text or ""))
+def _strip_source_labels(text: object, pattern: re.Pattern | None) -> str:
+    value = pattern.sub("", str(text or "")) if pattern is not None else str(text or "")
     value = re.sub(r"[（(]\s*[）)]", "", value)
     value = re.sub(r"\s+([，,；;。：:])", r"\1", value)
     value = re.sub(r"([，,；;])(?:\s*[，,；;])+", r"\1", value)
@@ -571,6 +628,72 @@ def _clean_generated_tree(payload: object, evidence: list[dict], disease_name: s
     }, dropped_pct
 
 
+def _call_atlas_model(messages: list[dict], *, thinking_budget: int, max_tokens: int = 22000):
+    scene_token = usage_store.set_scene("disease")
+    try:
+        return llm_client.chat(
+            messages,
+            stage="think",
+            thinking=True,
+            thinking_budget=thinking_budget,
+            json_mode=True,
+            timeout=300,
+            max_tokens=max_tokens,
+            max_attempts=1,
+            raise_on_error=True,
+        )
+    finally:
+        usage_store.reset_scene(scene_token)
+
+
+def _parse_atlas_result(result, evidence: list[dict], disease_name: str) -> tuple[dict, list[str]]:
+    if result is None or not str(getattr(result, "text", "") or "").strip():
+        raise DiseaseAtlasError(f"{THINK_MODEL} 模型没有返回内容，请稍后重试")
+    raw_text = str(result.text).strip()
+    if raw_text.startswith("```"):
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+    try:
+        payload = json_repair.loads(raw_text)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("疾病图谱模型返回无法解析「%s」: %s", disease_name, str(raw_text)[:300])
+        raise DiseaseAtlasError(f"{THINK_MODEL} 模型返回的图谱格式无法解析，请重试") from exc
+    return _clean_generated_tree(payload, evidence, disease_name)
+
+
+def _tree_node_count(tree: dict) -> int:
+    def count(nodes: list[dict]) -> int:
+        return sum(1 + count(node.get("children") or []) for node in nodes)
+
+    return count(tree.get("branches") or [])
+
+
+def _label_key(value: object) -> str:
+    return re.sub(r"[\s（）()·\-—/／]", "", _normalize_match_text(str(value or "")))
+
+
+def _annotation_keeps_structure(baseline: dict, annotated: dict) -> bool:
+    if _tree_node_count(annotated) < _tree_node_count(baseline):
+        return False
+    base_top = [_label_key(item.get("label")) for item in baseline.get("branches") or []]
+    ann_top = {_label_key(item.get("label")) for item in annotated.get("branches") or []}
+    base_set = {label for label in base_top if label}
+    if not base_set:
+        return False
+    overlap = len(base_set & ann_top)
+    return overlap >= max(1, len(base_set) - 1)
+
+
+def _sum_usage(first: dict, second: dict) -> dict:
+    keys = set(first or {}) | set(second or {})
+    merged: dict = {}
+    for key in keys:
+        a = (first or {}).get(key, 0)
+        b = (second or {}).get(key, 0)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            merged[key] = a + b
+    return merged
+
+
 def generate_disease_atlas(
     disease_name: str,
     mode: str,
@@ -580,7 +703,7 @@ def generate_disease_atlas(
     draft_text: str,
     sources: object,
 ) -> dict:
-    """重读对应当前检索的原始资料，调用 think 模型生成图谱并校验。"""
+    """两步生成：先按公认医学知识构建完整结构，再按最新检索资料校准并标注占比。"""
     disease_name = str(disease_name or "").strip()
     if not disease_name:
         raise ValueError("缺少疾病名称")
@@ -594,77 +717,103 @@ def generate_disease_atlas(
     primary_list = _normalize_ids(primary_sources)
     proportion_list = _normalize_ids(proportion_sources)
 
-    evidence, read_warnings = load_atlas_evidence(disease_name, sources)
-    if not evidence:
-        detail = f"（{read_warnings[0]}）" if read_warnings else ""
-        raise DiseaseAtlasError(f"未能根据留存链接重新读取到原始资料{detail}")
-    all_evidence = evidence
-    evidence = select_atlas_evidence(
+    evidence: list[dict] = []
+    read_warnings: list[str] = []
+    try:
+        evidence, read_warnings = load_atlas_evidence(disease_name, sources)
+    except ValueError:
+        raise
+    all_evidence = list(evidence)
+    selected_evidence = select_atlas_evidence(
         evidence,
         disease_name,
         mode,
         primary_list,
         proportion_list,
         draft_text,
-    )
-    if not evidence:
-        raise DiseaseAtlasError("原始资料中未找到与当前分型相关的有效内容")
+    ) if evidence else []
 
-    messages = build_atlas_messages(
-        disease_name,
-        mode,
-        variant_title,
-        primary_list,
-        proportion_list,
-        draft_text,
-        evidence,
-    )
-    scene_token = usage_store.set_scene("disease")
+    # 第一步：用精简提示让模型独立生成完整分类结构，避免资料校验任务挤占推理预算。
+    knowledge_messages = build_atlas_knowledge_messages(disease_name, mode, variant_title)
     try:
-        try:
-            result = llm_client.chat(
-                messages,
-                stage="think",
-                thinking=True,
-                thinking_budget=ATLAS_THINKING_BUDGET,
-                json_mode=True,
-                timeout=300,
-                max_tokens=16000,
-                max_attempts=1,
-                raise_on_error=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - 统一转为图谱生成错误
-            logger.exception("疾病图谱 think 模型调用失败「%s」", disease_name)
-            raise DiseaseAtlasError("think 模型调用失败，请稍后重试") from exc
-    finally:
-        usage_store.reset_scene(scene_token)
-    if result is None or not str(result.text or "").strip():
-        raise DiseaseAtlasError("think 模型没有返回内容，请稍后重试")
-
-    raw_text = str(result.text).strip()
-    if raw_text.startswith("```"):
-        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
-    try:
-        payload = json_repair.loads(raw_text)
+        structure_result = _call_atlas_model(
+            knowledge_messages,
+            thinking_budget=ATLAS_THINKING_BUDGET,
+            max_tokens=22000,
+        )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("疾病图谱模型返回无法解析「%s」: %s", disease_name, str(raw_text)[:300])
-        raise DiseaseAtlasError("think 模型返回的图谱格式无法解析，请重试") from exc
+        logger.exception("疾病图谱完整结构生成失败「%s」", disease_name)
+        raise DiseaseAtlasError("完整分类结构生成失败，请稍后重试") from exc
+    baseline_tree, _ = _parse_atlas_result(structure_result, [], disease_name)
+    baseline_count = _tree_node_count(baseline_tree)
+    warnings = [*read_warnings]
+    if len(selected_evidence) < len(all_evidence):
+        warnings.append(f"为控制生成耗时，优先使用了 {len(selected_evidence)}/{len(all_evidence)} 个相关来源")
 
-    tree, dropped_pct = _clean_generated_tree(payload, evidence, disease_name)
-    model = str(getattr(result, "model", "") or "")
-    provider = str(getattr(result, "provider", "") or "")
+    final_result = structure_result
+    merged_usage = getattr(structure_result, "usage", {}) or {}
+    total_latency = int(getattr(structure_result, "latency_ms", 0) or 0)
+    dropped_pct: list[str] = []
+    used_annotation = False
+
+    if not selected_evidence:
+        note = "未能读取到可用的原始资料，本图仅依据公认医学知识生成，未标注百分比。"
+        baseline_tree["notes"] = [*(baseline_tree.get("notes") or []), note][:MAX_NOTES]
+    else:
+        annotation_messages = build_atlas_messages(
+            disease_name,
+            mode,
+            variant_title,
+            primary_list,
+            proportion_list,
+            selected_evidence,
+            baseline_tree,
+        )
+        try:
+            annotation_result = _call_atlas_model(
+                annotation_messages,
+                thinking_budget=ATLAS_ANNOTATION_THINKING_BUDGET,
+                max_tokens=22000,
+            )
+            annotated_tree, dropped_pct = _parse_atlas_result(annotation_result, selected_evidence, disease_name)
+            if _annotation_keeps_structure(baseline_tree, annotated_tree):
+                tree = annotated_tree
+                final_result = annotation_result
+                merged_usage = _sum_usage(merged_usage, getattr(annotation_result, "usage", {}) or {})
+                total_latency += int(getattr(annotation_result, "latency_ms", 0) or 0)
+                used_annotation = True
+            else:
+                logger.warning(
+                    "疾病图谱资料校准结果不完备「%s」: baseline=%s annotated=%s",
+                    disease_name,
+                    baseline_count,
+                    _tree_node_count(annotated_tree),
+                )
+                warnings.append("最新资料校准未返回完整结构，已保留完整知识图谱，百分比暂未标注")
+                note = "最新资料校准未通过完整性校验，本图保留完整知识图谱，百分比暂未标注。"
+                baseline_tree["notes"] = [*(baseline_tree.get("notes") or []), note][:MAX_NOTES]
+                tree = baseline_tree
+                dropped_pct = []
+        except Exception as exc:  # noqa: BLE001 - 第二步失败不能丢失第一步完整图谱
+            logger.warning("疾病图谱资料校准失败「%s」: %s", disease_name, exc)
+            warnings.append("最新资料校准失败，已保留完整知识图谱，百分比暂未标注")
+            note = "最新资料校准失败，本图保留完整知识图谱，百分比暂未标注。"
+            baseline_tree["notes"] = [*(baseline_tree.get("notes") or []), note][:MAX_NOTES]
+            tree = baseline_tree
+            dropped_pct = []
+
+    model = str(getattr(final_result, "model", "") or "")
+    provider = str(getattr(final_result, "provider", "") or "")
     generated_at = datetime.now().isoformat(timespec="seconds")
     tree.update(
         {
             "generator": "think",
+            "atlas_version": ATLAS_ALGORITHM_VERSION,
             "model": model,
             "generated_at": generated_at,
-            "source_ids": [item["id"] for item in evidence],
+            "source_ids": [item["id"] for item in selected_evidence],
         }
     )
-    warnings = [*read_warnings]
-    if len(evidence) < len(all_evidence):
-        warnings.append(f"为控制生成耗时，优先使用了 {len(evidence)}/{len(all_evidence)} 个相关来源")
     if dropped_pct:
         warnings.append(f"已过滤 {len(dropped_pct)} 个未核对的占比")
     return {
@@ -672,9 +821,10 @@ def generate_disease_atlas(
         "tree": tree,
         "model": model,
         "provider": provider,
-        "latency_ms": int(getattr(result, "latency_ms", 0) or 0),
-        "usage": getattr(result, "usage", {}) or {},
-        "source_ids": [item["id"] for item in evidence],
+        "latency_ms": total_latency,
+        "usage": merged_usage,
+        "source_ids": [item["id"] for item in selected_evidence],
         "warnings": warnings,
         "generated_at": generated_at,
+        "used_source_annotation": used_annotation,
     }
