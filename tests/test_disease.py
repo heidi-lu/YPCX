@@ -1,6 +1,7 @@
 """疾病信息接口的定向测试。使用真实库但只清理自己的 PYTEST_ 数据。"""
 from __future__ import annotations
 
+import json
 from io import BytesIO
 
 import pytest
@@ -463,3 +464,111 @@ def test_refresh_changes_same_source_rewording_is_not_source_update():
     assert changes["statistics_changed"] is True
     assert changes["statistics_update"] is False
     assert changes["has_source_updates"] is False
+
+
+def test_atlas_export_import_and_manual_save(admin_client):
+    tree = {
+        "branches": [
+            {
+                "label": "上皮性肿瘤",
+                "detail": "按细胞类型分类",
+                "pct": "90%",
+                "children": [
+                    {
+                        "label": "浆液性肿瘤",
+                        "detail": "",
+                        "pct": "",
+                        "children": [
+                            {"label": "高级别浆液性癌", "detail": "", "pct": "70%-80%", "children": []},
+                            {"label": "低级别浆液性癌", "detail": "", "pct": "5%-10%", "children": []},
+                        ],
+                    },
+                    {"label": "子宫内膜样肿瘤", "detail": "", "pct": "10%-20%", "children": []},
+                ],
+            },
+            {"label": "癌肉瘤", "detail": "", "pct": "1%-3%", "children": []},
+        ]
+    }
+    exported = admin_client.post(
+        "/diseases/atlas/export",
+        json={"disease_name": "图谱测试", "title": "测试分型", "tree": tree},
+    )
+    assert exported.status_code == 200, exported.text
+    workbook = load_workbook(BytesIO(exported.content))
+    sheet = workbook["图谱"]
+    assert [sheet.cell(1, col).value for col in (2, 3, 4)] == [0, 1, 2]
+    pct_col = 2 + 3
+    assert sheet.cell(1, pct_col).value == "占比"
+    assert sheet.cell(1, pct_col + 1).value == "说明"
+    assert sheet.cell(2, 2).value == "上皮性肿瘤"
+    assert sheet.cell(2, pct_col).value == "90%"
+    assert sheet.cell(4, 4).value == "高级别浆液性癌"
+    assert sheet.cell(4, pct_col).value == "70%-80%"
+
+    imported = admin_client.post(
+        "/diseases/atlas/import",
+        content=exported.content,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert imported.status_code == 200, imported.text
+    got = imported.json()["tree"]
+    assert got["branches"][0]["label"] == "上皮性肿瘤"
+    assert got["branches"][0]["pct"] == "90%"
+    assert got["branches"][0]["detail"] == "按细胞类型分类"
+    assert got["branches"][0]["children"][0]["label"] == "浆液性肿瘤"
+    assert got["branches"][0]["children"][0]["children"][0]["pct"] == "70%-80%"
+    assert got["branches"][1]["label"] == "癌肉瘤"
+
+    name = f"{PREFIX}图谱保存测试"
+    created = admin_client.post("/diseases", json={"疾病名称": name})
+    assert created.status_code == 200, created.text
+    disease_id = created.json()["疾病ID"]
+    manual = json.loads(json.dumps(tree, ensure_ascii=False))
+    manual["branches"][0]["label"] = "上皮性肿瘤（人工）"
+    manual["branches"][0]["children"][0]["children"][0]["pct"] = "75%"
+    saved = admin_client.post(
+        f"/diseases/{disease_id}/atlas",
+        json={
+            "variant_key": "v0_testkey",
+            "title": "测试分型",
+            "sources": ["S9"],
+            "auto": tree,
+            "manual": manual,
+            "filename": "edited.xlsx",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["has_manual"] is True
+    record = admin_client.get(f"/diseases/{disease_id}").json()["display_snapshot"]["atlas_records"]["v0_testkey"]
+    assert record["auto"]["branches"][0]["label"] == "上皮性肿瘤"
+    assert record["auto"]["branches"][0]["children"][0]["children"][0]["pct"] == "70%-80%"
+    assert record["manual"]["branches"][0]["label"] == "上皮性肿瘤（人工）"
+    assert record["manual"]["branches"][0]["children"][0]["children"][0]["pct"] == "75%"
+    assert record["manual"]["filename"] == "edited.xlsx"
+    assert record["manual"]["updated_by"] == ADMIN
+
+    auto_only = admin_client.post(
+        f"/diseases/{disease_id}/atlas",
+        json={"variant_key": "v0_testkey", "auto": tree},
+    )
+    assert auto_only.status_code == 200, auto_only.text
+    record = admin_client.get(f"/diseases/{disease_id}").json()["display_snapshot"]["atlas_records"]["v0_testkey"]
+    assert record["manual"]["branches"][0]["label"] == "上皮性肿瘤（人工）"
+
+    restored = admin_client.post(
+        f"/diseases/{disease_id}/atlas",
+        json={"variant_key": "v0_testkey", "manual": None},
+    )
+    assert restored.status_code == 200, restored.text
+    record = admin_client.get(f"/diseases/{disease_id}").json()["display_snapshot"]["atlas_records"]["v0_testkey"]
+    assert "manual" not in record
+    assert record["auto"]["branches"][0]["label"] == "上皮性肿瘤"
+
+    bad_file = admin_client.post(
+        "/diseases/atlas/import",
+        content=b"not-an-xlsx",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert bad_file.status_code == 400
+    bad_tree = admin_client.post("/diseases/atlas/export", json={"tree": {"branches": []}})
+    assert bad_tree.status_code == 400

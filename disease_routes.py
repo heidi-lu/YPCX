@@ -15,7 +15,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -44,10 +44,16 @@ MAX_IMPORT_ROWS = 5000
 DISPLAY_SNAPSHOT_KEYS = {
     "field_sources", "field_variants", "epidemiology", "code_match",
     "sources", "warnings", "filled_count", "elapsed_ms", "generated_at", "model",
-    "refresh_changes", "completeness_audit",
+    "refresh_changes", "completeness_audit", "atlas_records",
 }
 REFRESH_CHANGE_EXCLUDED = {"疾病ID", "审核状态", "备注", "更新时间"}
 REFRESH_SCHEMA_VERSION = 2
+ATLAS_MAX_BYTES = 2 * 1024 * 1024
+ATLAS_MAX_DEPTH = 20
+ATLAS_MAX_NODES = 2000
+ATLAS_MAX_LABEL = 200
+ATLAS_MAX_PCT = 100
+ATLAS_MAX_DETAIL = 5000
 
 
 def _split_values(value) -> list[str]:
@@ -372,6 +378,238 @@ def _snapshot_from_result(result: dict) -> dict:
     return {key: result.get(key) for key in DISPLAY_SNAPSHOT_KEYS if key in result}
 
 
+def _atlas_cell_text(value, multiline: bool = False) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if multiline:
+        return text
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _clean_atlas_tree(raw: object) -> dict:
+    """校验并清洗图谱树（只保留 label/detail/pct/children）。"""
+    if not isinstance(raw, dict):
+        raise ValueError("图谱数据格式不正确")
+    branches = raw.get("branches")
+    if not isinstance(branches, list) or not branches:
+        raise ValueError("图谱至少需要一个节点")
+    counter = {"nodes": 0}
+
+    def clean_node(item: object, depth: int) -> dict:
+        if depth > ATLAS_MAX_DEPTH:
+            raise ValueError("图谱层级过深（最多 20 层）")
+        if not isinstance(item, dict):
+            raise ValueError("图谱节点格式不正确")
+        label = _atlas_cell_text(item.get("label"))
+        if not label:
+            raise ValueError("图谱节点名称不能为空")
+        if len(label) > ATLAS_MAX_LABEL:
+            raise ValueError(f"图谱节点名称过长（最多 {ATLAS_MAX_LABEL} 字）")
+        counter["nodes"] += 1
+        if counter["nodes"] > ATLAS_MAX_NODES:
+            raise ValueError(f"图谱节点过多（最多 {ATLAS_MAX_NODES} 个）")
+        detail = _atlas_cell_text(item.get("detail"), multiline=True)
+        pct = _atlas_cell_text(item.get("pct"))
+        if len(pct) > ATLAS_MAX_PCT:
+            raise ValueError("图谱占比文字过长")
+        if len(detail) > ATLAS_MAX_DETAIL:
+            raise ValueError("图谱说明文字过长")
+        children_raw = item.get("children") or []
+        if not isinstance(children_raw, list):
+            raise ValueError("图谱子节点格式不正确")
+        if len(children_raw) > 500:
+            raise ValueError("单个节点的子节点过多")
+        children = [clean_node(child, depth + 1) for child in children_raw]
+        return {"label": label, "detail": detail, "pct": pct, "children": children}
+
+    cleaned = [clean_node(branch, 0) for branch in branches]
+    root_detail = _atlas_cell_text(raw.get("rootDetail"), multiline=True)
+    if len(root_detail) > ATLAS_MAX_DETAIL:
+        raise ValueError("图谱说明文字过长")
+    notes_raw = raw.get("notes") or []
+    if not isinstance(notes_raw, list):
+        raise ValueError("图谱备注格式不正确")
+    notes = [_atlas_cell_text(item)[:1000] for item in notes_raw if _atlas_cell_text(item)]
+    return {"branches": cleaned, "rootDetail": root_detail, "notes": notes[:100]}
+
+
+def _atlas_export_rows(tree: dict) -> tuple[list[tuple[list[str], str, str]], int]:
+    rows: list[tuple[list[str], str, str]] = []
+
+    def walk(node: dict, path: list[str]) -> None:
+        current = [*path, node.get("label", "")]
+        rows.append((current, node.get("pct", ""), node.get("detail", "")))
+        for child in node.get("children") or []:
+            walk(child, current)
+
+    for branch in tree.get("branches") or []:
+        walk(branch, [])
+    max_depth = max((len(path) for path, _, _ in rows), default=1)
+    return rows, max_depth
+
+
+def _atlas_xlsx_bytes(tree: dict) -> bytes:
+    rows, max_depth = _atlas_export_rows(tree)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "图谱"
+    for level in range(max_depth):
+        sheet.cell(row=1, column=2 + level, value=level)
+    pct_col = 2 + max_depth
+    note_col = pct_col + 1
+    sheet.cell(row=1, column=pct_col, value="占比")
+    sheet.cell(row=1, column=note_col, value="说明")
+    head_fill = PatternFill("solid", fgColor="DCE6F1")
+    thin = Side(style="thin", color="D0D7E2")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for col in range(2, note_col + 1):
+        cell = sheet.cell(row=1, column=col)
+        cell.font = Font(bold=True, color="1F3864")
+        cell.fill = head_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border
+    for row_index, (path, pct, detail) in enumerate(rows, start=2):
+        for level, label in enumerate(path):
+            sheet.cell(row=row_index, column=2 + level, value=label)
+        sheet.cell(row=row_index, column=pct_col, value=pct)
+        sheet.cell(row=row_index, column=note_col, value=detail)
+        for col in range(2, note_col + 1):
+            cell = sheet.cell(row=row_index, column=col)
+            cell.alignment = Alignment(vertical="center", wrap_text=(col == note_col))
+            cell.border = border
+    sheet.column_dimensions["A"].width = 4
+    for level in range(max_depth):
+        sheet.column_dimensions[get_column_letter(2 + level)].width = 20
+    sheet.column_dimensions[get_column_letter(pct_col)].width = 12
+    sheet.column_dimensions[get_column_letter(note_col)].width = 60
+    sheet.freeze_panes = "B2"
+
+    help_sheet = workbook.create_sheet("填写说明")
+    instructions = [
+        ("疾病图谱人工修改 · 填写说明", ""),
+        ("1", "第1行是层级号（0、1、2…），每列一个层级；最后两列固定为“占比 / 说明”。"),
+        ("2", "每一行是一个节点的完整路径：从层级0填到该节点所在层级为止，后面层级列留空；占比、说明填在本行末尾两列。"),
+        ("3", "只填叶子行也可以，未单独写父级行的节点会自动生成。"),
+        ("4", "行顺序就是同级节点的显示顺序（从上到下）。"),
+        ("5", "不要修改第1行层级号和“占比 / 说明”两列表头；上传仅支持 .xlsx。"),
+        ("6", "若需增加更深层级：在“占比”列左侧插入一列，第1行填下一个层级号。"),
+    ]
+    for item in instructions:
+        help_sheet.append(list(item))
+    help_sheet["A1"].font = Font(bold=True, size=13, color="1F3864")
+    help_sheet.column_dimensions["A"].width = 6
+    help_sheet.column_dimensions["B"].width = 100
+    for row in help_sheet.iter_rows(min_row=2, max_row=help_sheet.max_row, min_col=1, max_col=2):
+        for cell in row:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _parse_atlas_workbook(data: bytes) -> dict:
+    if not data:
+        raise ValueError("请上传 .xlsx 文件")
+    if len(data) > ATLAS_MAX_BYTES:
+        raise ValueError("文件过大（最多 2MB）")
+    try:
+        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("无法读取 Excel，请确认是有效的 .xlsx 文件") from exc
+    sheet = workbook["图谱"] if "图谱" in workbook.sheetnames else workbook.active
+    rows_iter = sheet.iter_rows(values_only=True)
+    try:
+        first_row = next(rows_iter)
+    except StopIteration as exc:
+        raise ValueError("Excel 为空") from exc
+    headers = [_atlas_cell_text(value) for value in first_row]
+    pct_col = next((i for i, value in enumerate(headers) if value in ("占比", "占比(%)", "占比（%）")), None)
+    note_col = next((i for i, value in enumerate(headers) if value in ("说明", "备注")), None)
+    if pct_col is None or note_col is None:
+        raise ValueError("表头缺少“占比”或“说明”列")
+    meta_start = min(pct_col, note_col)
+    level_columns: list[tuple[int, int]] = []
+    for index in range(1, meta_start):
+        header = headers[index]
+        if not header:
+            continue
+        try:
+            level = int(float(header))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"层级列表头“{header}”不是数字") from exc
+        if level < 0 or level > ATLAS_MAX_DEPTH:
+            raise ValueError(f"层级号超出范围：{header}")
+        level_columns.append((level, index))
+    if not level_columns:
+        raise ValueError("缺少层级列表头（第1行应为 0、1、2…）")
+    levels = [level for level, _ in level_columns]
+    if len(set(levels)) != len(levels) or sorted(levels) != list(range(len(levels))):
+        raise ValueError("层级号应从 0 开始连续，例如 0、1、2、3")
+    level_columns.sort()
+
+    root_children: list[dict] = []
+    nodes_by_path: dict[str, dict] = {}
+    used_columns = [index for _, index in level_columns] + [pct_col, note_col]
+    parsed_rows = 0
+    for row_number, row in enumerate(rows_iter, start=2):
+        values = list(row) + [None] * max(0, len(headers) - len(row))
+        if all(_atlas_cell_text(values[col]) == "" for col in used_columns if col < len(values)):
+            continue
+        path: list[str] = []
+        for position, (_level, col) in enumerate(level_columns):
+            value = values[col] if col < len(values) else None
+            text = _atlas_cell_text(value)
+            if not text:
+                continue
+            if position > len(path):
+                raise ValueError(f"第 {row_number} 行：层级路径中间有空缺，请从层级0连续填写")
+            if len(text) > ATLAS_MAX_LABEL:
+                raise ValueError(f"第 {row_number} 行：节点名称过长（最多 {ATLAS_MAX_LABEL} 字）")
+            path.append(text)
+        if not path:
+            raise ValueError(f"第 {row_number} 行：缺少节点名称")
+        pct = _atlas_cell_text(values[pct_col] if pct_col < len(values) else None)
+        detail = _atlas_cell_text(values[note_col] if note_col < len(values) else None, multiline=True)
+        if len(pct) > ATLAS_MAX_PCT:
+            raise ValueError(f"第 {row_number} 行：占比文字过长")
+        if len(detail) > ATLAS_MAX_DETAIL:
+            raise ValueError(f"第 {row_number} 行：说明文字过长")
+        parent: dict | None = None
+        path_key_parts: list[str] = []
+        for label in path:
+            path_key_parts.append(label)
+            key = "\x1f".join(path_key_parts)
+            node = nodes_by_path.get(key)
+            if node is None:
+                node = {"label": label, "detail": "", "pct": "", "children": []}
+                nodes_by_path[key] = node
+                if len(nodes_by_path) > ATLAS_MAX_NODES:
+                    raise ValueError(f"节点数量过多（最多 {ATLAS_MAX_NODES} 个）")
+                if parent is None:
+                    root_children.append(node)
+                else:
+                    parent["children"].append(node)
+            parent = node
+        if parent is None:
+            continue
+        if pct:
+            parent["pct"] = pct
+        if detail:
+            parent["detail"] = detail
+        parsed_rows += 1
+    if not root_children:
+        raise ValueError("Excel 中没有可用的图谱节点")
+    return {
+        "tree": {"branches": root_children, "rootDetail": "", "notes": []},
+        "stats": {
+            "rows": parsed_rows,
+            "nodes": len(nodes_by_path),
+            "max_depth": max(len(key.split("\x1f")) for key in nodes_by_path),
+        },
+    }
+
+
 def _disease_detail(row: Disease, snapshot: DiseaseDisplaySnapshot | None) -> dict:
     data = to_dict(row)
     payload = None
@@ -622,6 +860,128 @@ async def export_search_result(payload: dict, _user=Depends(require_user)):
         media_type=XLSX_MEDIA,
         headers={"Content-Disposition": f'attachment; filename="disease_search_{stamp}.xlsx"'},
     )
+
+
+@router.post("/diseases/atlas/export")
+async def export_disease_atlas(payload: dict, _user=Depends(require_user)):
+    """把当前疾病图谱（原始或人工版本）导出为可编辑的层级路径表 .xlsx。"""
+    raw_tree = payload.get("tree") if isinstance(payload.get("tree"), dict) else payload
+    try:
+        tree = _clean_atlas_tree(raw_tree)
+        data = await run_in_threadpool(_atlas_xlsx_bytes, tree)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type=XLSX_MEDIA,
+        headers={"Content-Disposition": 'attachment; filename="disease_atlas.xlsx"'},
+    )
+
+
+@router.post("/diseases/atlas/import")
+async def import_disease_atlas(request: Request, _user=Depends(require_user)):
+    """解析人工修改后的图谱 Excel（原始请求体为 .xlsx 字节）。"""
+    data = await request.body()
+    try:
+        parsed = await run_in_threadpool(_parse_atlas_workbook, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "tree": parsed["tree"], "stats": parsed["stats"]}
+
+
+@router.post("/diseases/{disease_id}/atlas")
+def save_disease_atlas(
+    disease_id: str,
+    payload: dict,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_admin),
+):
+    """保存某个分型变体的原始/人工图谱；同一变体的原始版与人工版分开保存。"""
+    row = db.query(Disease).filter(Disease.disease_id == disease_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="疾病不存在")
+    variant_key = str(payload.get("variant_key") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,120}", variant_key):
+        raise HTTPException(status_code=400, detail="图谱变体标识不正确")
+    snapshot = db.get(DiseaseDisplaySnapshot, disease_id)
+    data: dict = {}
+    if snapshot is not None:
+        try:
+            parsed_snapshot = json.loads(snapshot.snapshot_json or "{}")
+        except (TypeError, ValueError):
+            parsed_snapshot = {}
+        if isinstance(parsed_snapshot, dict):
+            data = parsed_snapshot
+    records = data.get("atlas_records")
+    if not isinstance(records, dict):
+        records = {}
+    existing = records.get(variant_key)
+    record = dict(existing) if isinstance(existing, dict) else {}
+    title = str(payload.get("title") or "").strip()[:200]
+    if title:
+        record["title"] = title
+    if "sources" in payload:
+        sources_raw = payload.get("sources") or []
+        if not isinstance(sources_raw, list):
+            raise HTTPException(status_code=400, detail="图谱来源格式不正确")
+        record["sources"] = [str(item).strip()[:60] for item in sources_raw if str(item).strip()][:60]
+    try:
+        if "auto" in payload and payload.get("auto") is not None:
+            record["auto"] = _clean_atlas_tree(payload.get("auto"))
+        if "manual" in payload:
+            if payload.get("manual") is None:
+                record.pop("manual", None)
+            else:
+                manual_tree = _clean_atlas_tree(payload.get("manual"))
+                manual_tree["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                manual_tree["updated_by"] = current_user.username
+                manual_tree["filename"] = str(payload.get("filename") or "").strip()[:200]
+                record["manual"] = manual_tree
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    now = datetime.now()
+    if record:
+        record["updated_at"] = now.isoformat(timespec="seconds")
+        records[variant_key] = record
+    else:
+        records.pop(variant_key, None)
+    data["atlas_records"] = records
+    try:
+        snapshot_text = json.dumps(data, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="图谱记录不是可保存的 JSON") from exc
+    if len(snapshot_text) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="图谱记录过大，无法保存")
+    if snapshot is None:
+        snapshot = DiseaseDisplaySnapshot(
+            disease_id=disease_id,
+            snapshot_json=snapshot_text,
+            created_at=now,
+            updated_at=now,
+        )
+    else:
+        snapshot.snapshot_json = snapshot_text
+        snapshot.updated_at = now
+    db.add(snapshot)
+    db.commit()
+    action = "保存人工图谱" if record.get("manual") else "保存原始图谱"
+    write_audit(
+        "disease_atlas_update",
+        actor=actor_snapshot(current_user),
+        request=request,
+        resource_type="disease",
+        resource_id=disease_id,
+        row_count=1,
+        extra={"variant_key": variant_key, "has_manual": bool(record.get("manual"))},
+        message=f"{action}：{row.disease_name}",
+    )
+    return {
+        "ok": True,
+        "variant_key": variant_key,
+        "has_manual": bool(record.get("manual")),
+        "atlas_records": records,
+    }
 
 
 @router.get("/diseases/export")
@@ -938,6 +1298,8 @@ async def refresh_disease(
             previous_checked_at=old_snapshot.refreshed_at if old_snapshot is not None else None,
         )
         snapshot_payload = {**result, "refresh_changes": refresh_changes}
+        if isinstance(old_payload.get("atlas_records"), dict):
+            snapshot_payload["atlas_records"] = old_payload["atlas_records"]
         _store_display_snapshot(db, disease_id, snapshot_payload, final_fields, refreshed_at=now)
         db.commit()
     except IntegrityError as exc:
