@@ -382,6 +382,10 @@ def test_disease_prompt_mentions_patient_journey_and_classification_titles():
     assert "按常见能力层级推断" in prompt
     assert "乡镇卫生院/社区完成" in prompt
     assert "不得把多个来源的分型合并" in prompt
+    assert "具体医院名称+环节" in prompt
+    assert "不要用医院等级/类型代替具体医院名称" in prompt
+    assert "只写医院等级/类型短列表" in prompt
+    assert "“患者就诊旅程”不参与推断" in prompt
 
 
 def test_patient_journey_header_replaces_removed_visit_reason_fields():
