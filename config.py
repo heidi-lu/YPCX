@@ -121,7 +121,7 @@ INDICATION_MODE = os.getenv("INDICATION_MODE", "regex").strip().lower()
 # _GENERIC_DISEASE_NAMES / ALIASES_DICT（医保 DISEASE_ALIASES 仍保留）
 INDICATION_DICTS = os.getenv("INDICATION_DICTS", "on") != "off"
 INSURANCE_ALIASES = os.getenv("INSURANCE_ALIASES", "on") != "off"
-LLM_INDICATION_MODEL = os.getenv("LLM_INDICATION_MODEL", "qwen3.8-flash")
+LLM_INDICATION_MODEL = os.getenv("LLM_INDICATION_MODEL", "qwen3.7-plus")
 LLM_INDICATION_THINKING = os.getenv("LLM_INDICATION_THINKING", "0") == "1"
 
 # 允许大模型结果覆盖 APPROVED 行的 short/subtype（默认关闭；回填时显式打开）

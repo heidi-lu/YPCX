@@ -117,7 +117,7 @@ def _valid_short(short: str, full: str, subtype: str) -> bool:
     return True
 
 
-def normalize(rows: list[dict], model: str = "qwen3.8-flash", thinking: bool = True, timeout: int = 120, max_attempts: int = 1):
+def normalize(rows: list[dict], model: str = "qwen3.7-plus", thinking: bool = True, timeout: int = 120, max_attempts: int = 1):
     """rows: [{id, generic_name, full}]；返回 ({id: Normalized}, LLMResult|None)。"""
     lines = [f"id={row['id']} | 通用名={row.get('generic_name','')} | 全文={row.get('full','')}" for row in rows]
     prompt = PROMPT_HEAD + "\n".join(lines)
