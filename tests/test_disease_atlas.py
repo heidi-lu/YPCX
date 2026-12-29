@@ -16,6 +16,8 @@ def _evidence():
             "title": "WHO 分类原文",
             "url": "https://example.com/who",
             "kind": "configured",
+            "site_name": "WHO",
+            "date": "2020",
             "text": "高级别浆液性癌约占70%～80%；浆液性交界性肿瘤微乳头亚型属于交界性病变。",
         },
         {
@@ -40,9 +42,14 @@ def test_atlas_messages_use_raw_evidence_and_mark_draft_untrusted():
     )
     assert messages[0]["role"] == "system"
     assert "资深医学分类学专家" in messages[0]["content"]
-    assert "不要照抄草稿" in messages[0]["content"]
+    assert "不要照抄" in messages[0]["content"]
+    assert "最新权威指南" in messages[0]["content"]
+    assert "公认医学知识补全分类结构" in messages[0]["content"]
+    assert "不得根据模型知识或记忆填写任何百分比" in messages[0]["content"]
+    assert "图谱给用户看的文字不得出现来源编号" in messages[0]["content"]
     user = messages[1]["content"]
     assert "[S1] 标题：WHO 分类原文" in user
+    assert "日期：2020" in user
     assert "高级别浆液性癌约占70%～80%" in user
     assert "待核验草稿" in user
     assert "不是标准答案" in user
@@ -54,7 +61,7 @@ def test_clean_generated_tree_verifies_pct_against_cited_raw_sources():
             {
                 "label": "浆液性肿瘤",
                 "pct": "",
-                "detail": "",
+                "detail": "按良性、交界性和恶性分类；S1",
                 "sources": ["S1"],
                 "children": [
                     {
@@ -94,19 +101,61 @@ def test_clean_generated_tree_verifies_pct_against_cited_raw_sources():
                 "sources": ["S99"],
                 "children": [],
             },
+            {
+                "label": "模型知识补全的结构",
+                "pct": "",
+                "detail": "依据权威分类与公认医学知识补全",
+                "sources": [],
+                "children": [{"label": "其他癌", "pct": "", "detail": "", "sources": [], "children": []}],
+            },
+            {
+                "label": "模型知识不能补占比",
+                "pct": "60%",
+                "detail": "",
+                "sources": [],
+                "children": [],
+            },
         ],
         "rootDetail": "卵巢肿瘤",
-        "notes": ["占比口径：占上皮性卵巢癌"],
+        "notes": ["占比口径：占上皮性卵巢癌；S1", "草稿来源S2，仅作参考"],
     }
     tree, dropped = disease_atlas._clean_generated_tree(payload, _evidence())
     assert tree["branches"][0]["children"][0]["pct"] == "70%-80%"
     assert tree["branches"][0]["children"][1]["pct"] == "占上皮性卵巢癌的70%～80%"
     assert tree["branches"][0]["children"][2]["detail"] == "属于交界性病变"
+    assert tree["branches"][0]["detail"] == "按良性、交界性和恶性分类"
     assert tree["branches"][1]["pct"] == ""
     assert tree["branches"][2]["pct"] == ""
-    assert len(dropped) == 2
+    assert tree["branches"][3]["label"] == "模型知识补全的结构"
+    assert tree["branches"][3]["children"][0]["label"] == "其他癌"
+    assert tree["branches"][4]["pct"] == ""
+    assert len(dropped) == 3
     assert any("未能在所引用的原始资料中核对" in note for note in tree["notes"])
     assert all("sources" not in node for node in tree["branches"])
+    assert all("S1" not in str(note) and "S2" not in str(note) for note in tree["notes"])
+
+
+def test_clean_generated_tree_unwraps_repeated_disease_root():
+    payload = {
+        "branches": [
+            {
+                "label": "卵巢癌",
+                "pct": "",
+                "detail": "卵巢肿瘤总体分类说明",
+                "sources": [],
+                "children": [
+                    {"label": "上皮性肿瘤", "pct": "", "detail": "", "sources": [], "children": []},
+                    {"label": "性索-间质肿瘤", "pct": "", "detail": "", "sources": [], "children": []},
+                ],
+            }
+        ],
+        "rootDetail": "",
+        "notes": [],
+    }
+    tree, dropped = disease_atlas._clean_generated_tree(payload, _evidence(), "卵巢癌")
+    assert dropped == []
+    assert [item["label"] for item in tree["branches"]] == ["上皮性肿瘤", "性索-间质肿瘤"]
+    assert "卵巢肿瘤总体分类说明" in tree["rootDetail"]
 
 
 def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
@@ -152,7 +201,7 @@ def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
         return SimpleNamespace(
             text=json.dumps(payload, ensure_ascii=False),
             provider="qwen",
-            model="qwen3.8-flash",
+            model="qwen3.7-plus",
             usage={"prompt_tokens": 100, "completion_tokens": 50, "reasoning_tokens": 20},
             latency_ms=1234,
         )
@@ -177,7 +226,7 @@ def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
     assert result["ok"] is True
     assert result["tree"]["branches"][0]["children"][0]["pct"] == "70%-80%"
     assert result["tree"]["generator"] == "think"
-    assert result["tree"]["model"] == "qwen3.8-flash"
+    assert result["tree"]["model"] == "qwen3.7-plus"
     assert result["tree"]["source_ids"] == ["S1"]
     assert result["source_ids"] == ["S1"]
 

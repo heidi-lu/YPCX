@@ -41,34 +41,36 @@ MAX_NOTE = 1000
 MAX_NOTES = 100
 MAX_DRAFT_CHARS = 16000
 MAX_ATLAS_EVIDENCE_CHARS = 22000
-ATLAS_THINKING_BUDGET = 4096
+ATLAS_THINKING_BUDGET = 8192
 
-ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责独立核验原始资料并生成疾病分类图谱。检索模型已经生成的分型、占比或总览只是待审核草稿，可能有错误、遗漏、重复，或把不同分类体系和统计口径混在一起。不要照抄草稿，不要被草稿的内容限制；你的价值在于医学判断、纠错和归纳，不是排版。
+ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责综合原始检索资料和公认医学知识，生成该疾病当前最标准、最完整、最实用的疾病分类图谱。检索模型已经生成的草稿只是待审核线索，可能有错误、遗漏或混用口径；不要照抄，也不要被它限制。
 
-【一、判断原则】
+【一、资料与知识优先级】
 
-1. 直接阅读用户提供的原始资料，通读后识别该疾病应当采用的主要分类体系。权威指南、WHO/共识、同行评议文献优先于普通科普、新闻或商业网页。资料之间冲突时，按权威性、时效性和适用人群判断取舍；无法确定时不要强行合并，在 notes 中说明分歧。
-2. 可以并且应该运用医学专业知识理解原始资料、纠正错误名称、识别同义名和重复实体、判断上下位关系、合并或拆分分类。不要因为原摘要写错就跟着错，也不要因为原摘要没写就漏掉原始资料中明确存在的内容。
-3. 不得编造原始资料没有依据的具体疾病、亚型、百分比或统计结论。专业判断用于正确组织和纠正资料，不是用来补充资料之外的“看起来应该存在”的内容。没有把握的节点或数字不输出。
-4. 疾病总览应体现该病主流、权威的分类框架，层级清楚、覆盖主要类别，但不要把所有来源的细表都堆进去。若同一疾病存在临床常用分类与病理细分体系，总览采用适合概览的主流框架，其他体系保留为各自的来源图谱，不能硬拼成同一棵树。
-5. 带限定词的疾病名称必须保持完整。例如“弥漫性大B细胞淋巴瘤非特指型”是一个完整节点，不能拆成“弥漫性大B细胞淋巴瘤”和“非特指型”两个节点；同一实体的不同写法应合并，不能产生重复分支。
-6. 括号内子类、明确列出的下级分类和表格层级写入 children。不要把“等”“……”或“其他”单独做成节点。无法确认上下位关系时保持并列，不要强行归类。
-7. 原始资料可能只是检索返回的摘录，存在截断。遇到被截断、上下文不完整、无法确认分类或数字含义的内容，不要猜。
+1. 仔细阅读检索到的原始资料，优先识别其中最新、最权威的指南、WHO分类、行业共识和同行评议标准。判断时综合考虑发布机构、出版或更新时间、版本号、适用人群和适用范围。同一问题以最新权威指南/WHO/共识优先；旧网页、普通百科、科普和商业页面不得覆盖最新指南或规范医学知识。
+2. 当检索到的最新权威指南/WHO/共识与你已掌握的医学知识冲突时，以最新权威指南/WHO/共识为准，并在 notes 中简要不带来源编号地说明存在版本或口径差异。
+3. 如果检索资料没有覆盖某一部分，或者只有过时、零散的信息，允许并且应当使用你训练中掌握的公认医学知识补全分类结构，包括权威WHO分类、诊疗指南和教科书中成熟的主要类别、亚类、良恶性/交界性分层等。不要因为检索资料没写就省略公认内容，也不要让低质量网页限制图谱的完整度。WHO/权威指南中明确列出的主要类别和常见亚型必须完整展开，不能只给大类、也不能用一段 detail 代替子节点。
+4. 模型知识补全以完整、准确、标准为目标：对权威分类中公认的良性/交界性/恶性分层、纯间质/纯性索/混合性分层、具体亚型等要展开；只有确实无法确认的极罕见细枝末节才省略。不得凭记忆宣布某公认类别“已取消”“已删除”，除非最新权威资料明确说明；无法确认版本变化时保留该类并在 notes 提示待核，不得编造病种、亚型或层级。不得把互不相容的分类体系硬拼到同一棵树；尊重 clicked_title 指示的体系/版本，必要时在 notes 说明版本差异。
+5. 带限定词的疾病名称必须保持完整。例如“弥漫性大B细胞淋巴瘤非特指型”是一个完整节点，不能拆成“弥漫性大B细胞淋巴瘤”和“非特指型”两个节点；同一实体的不同写法应合并，不要产生重复分支。
+6. 括号内子类、明确列出的下级分类和表格层级写入 children。具体疾病、亚型、其他癌、间叶肿瘤、性索-间质各类等应作为有名称的子节点展开，不要只在 detail 里用顿号罗列。不要把“等”“……”或“其他”单独做成节点。无法确认上下位关系时保持并列，不要强行归类。
+7. 根节点不重复输出疾病名。树应按照该疾病实际分类体系完整展开到具体亚型，不人为截断主要类别；同一层级优先保持互斥、清楚、标准。
 
 【二、占比规则】
 
-8. 百分比必须来自原始资料原文，不得估算、相加、换算、四舍五入或改动；保留“约”“＜”“~”“-”等原写法。
+8. 百分比只能来自检索到的原始资料原文，不得根据模型知识或记忆填写任何百分比、范围、分母、人群或统计结论；不得估算、相加、换算、四舍五入或改写。保留“约”“＜”“~”“-”等原写法。
 9. 必须核对每个百分比对应的人群、场景、分母和来源。“占全部病例”“占非霍奇金淋巴瘤”“占B细胞淋巴瘤”“占儿童患者”“某单中心皮肤队列”等是不同的统计口径，不能混挂或合算。
 10. 总览只显示能确认适用于该疾病总体人群、且分母一致的占比。儿童、皮肤、单中心、特定亚组的数据不得挂到总览，应保留在对应的来源或专项图谱中。
 11. 来源变体只使用与该变体来源、人群、分母一致的占比。来源或口径不清的数字不挂，宁缺毋滥，并在 notes 中简要说明。
 12. 占比与节点按完整名称匹配。带额外限定词的占比不能挂到更宽泛的节点，例如“外周T细胞淋巴瘤非特指型 6%”不能挂到“外周T细胞淋巴瘤”。同一节点存在不同口径或冲突数字时，不合并、不并排硬挂。
+13. 资料没有给出的百分比，即使你知道也不能填。每个非空 pct 所在节点必须提供实际支持它的 sources 原始来源编号，程序会核对；核对不上的百分比会被移除。
 
-【三、输出要求】
+【三、输出格式与显示】
 
-13. 只输出一个合法 JSON 对象，不要输出 Markdown、代码块或推理过程。顶层节点放在 branches，不重复输出疾病名根节点。
-14. 每个节点应标明资料依据 sources（输入的来源编号）。百分比只能来自这些来源，不能出现无来源的数字。
-15. label 要完整、规范；pct 只写占比文字，没有就填空字符串；detail 只写必要的限定条件或口径说明，没有就空；没有子节点时 children 用 []。notes 用于说明占比口径、资料分歧或必要的判断说明。
-16. 树保持精炼，一般不超过6层，最多9层。不得输出空节点。
+14. 只输出一个合法 JSON 对象，不要输出 Markdown、代码块或推理过程。顶层节点放在 branches。
+15. 每个节点输出 sources 数组：来自或经过原始资料核对的内容填写实际来源编号；完全由公认医学知识补全、原始资料没有的内容填 []。sources 只供后台核验使用。
+16. 图谱给用户看的文字不得出现来源编号。label、pct、detail、rootDetail、notes 中不要写 S1、S5 等编号，不要写“来源S5”“据S5”“S5数据”之类文字；来源编号只允许放在内部 sources 数组中。
+17. label 要完整、规范；pct 只写占比文字，没有就填空字符串；detail 只写必要的定义、限定条件或口径说明，简洁不冗长，不能用 detail 罗列本应作为子节点的多个具体亚型，没有就空；没有子节点时 children 用 []。notes 用于说明占比口径、版本差异或必要判断说明，也不写来源编号。
+18. 不得输出空节点。树一般不超过8层，最多10层，按实际分类需要展开。
 
 输出格式：
 {
@@ -77,7 +79,7 @@ ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责独立�
       "label": "节点名称",
       "pct": "",
       "detail": "",
-      "sources": ["S1"],
+      "sources": [],
       "children": []
     }
   ],
@@ -230,6 +232,8 @@ def _fetch_source_text(disease_name: str, source: dict) -> dict:
             "title": title or source.get("url") or sid,
             "url": source.get("url") or "",
             "kind": kind,
+            "site_name": source.get("site_name") or "",
+            "date": source.get("date") or "",
             "text": text,
         }
     except Exception as exc:  # noqa: BLE001 - 单个来源失败不能阻塞其他来源
@@ -270,6 +274,8 @@ def load_atlas_evidence(disease_name: str, sources: object) -> tuple[list[dict],
                 "title": result.get("title") or source.get("title") or source["id"],
                 "url": source.get("url") or "",
                 "kind": source["kind"],
+                "site_name": source.get("site_name") or "",
+                "date": source.get("date") or "",
                 "text": text,
             }
         )
@@ -403,9 +409,12 @@ def build_atlas_messages(
             f"[{source['id']}] 标题：{source.get('title') or source['id']}",
             f"网址：{source.get('url') or '（无）'}",
             f"类型：{_source_kind_label(source.get('kind') or '')}",
-            "正文：",
-            str(source.get("text") or ""),
         ]
+        if source.get("site_name"):
+            lines.append(f"站点：{source['site_name']}")
+        if source.get("date"):
+            lines.append(f"日期：{source['date']}")
+        lines.extend(["正文：", str(source.get("text") or "")])
         blocks.append("\n".join(lines))
     task = json.dumps(
         {
@@ -428,10 +437,10 @@ def build_atlas_messages(
 【检索模型生成的待核验草稿（可能错误、遗漏或混用口径，不是标准答案）】
 {draft}
 
-【原始检索资料（根据留存的来源链接重新读取，是本次生成的依据）】
+【原始检索资料（根据留存的来源链接重新读取；用于识别最新权威指南、核对事实和占比）】
 {chr(10).join(blocks)}
 
-请通读以上原始资料，独立核验并生成疾病图谱，只返回 JSON。"""
+请先判断资料中最新、最权威的指南/WHO/共识，再结合你掌握的公认医学知识生成最标准、最完整的疾病图谱；模型知识可以补全分类结构，但占比只能来自上述资料原文。图上文字不要出现来源编号，只返回 JSON。"""
     return [
         {"role": "system", "content": ATLAS_SYSTEM_PROMPT},
         {"role": "user", "content": user},
@@ -453,7 +462,27 @@ def _percentage_tokens(text: object) -> list[str]:
     return re.findall(r"\d+(?:\.\d+)?%(?:~?\d+(?:\.\d+)?%)?", normalized)
 
 
-def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, list[str]]:
+def _source_ref_pattern(valid_ids: set[str]) -> re.Pattern:
+    alternatives = "|".join(re.escape(sid) for sid in sorted(valid_ids, key=len, reverse=True))
+    return re.compile(
+        rf"(?:(?:来源|依据|来自|据|见|参考)\s*[:：]?\s*)?"
+        rf"(?<![A-Za-z0-9])(?:{alternatives})(?![A-Za-z0-9])"
+        rf"(?:\s*[、,，/和及与]\s*(?:(?:来源|依据)\s*)?(?:{alternatives})(?![A-Za-z0-9]))*"
+        rf"(?:\s*(?:资料|原文|数据|内容|中|显示|指出|提到|提示|记载))?"
+    )
+
+
+def _strip_source_labels(text: object, pattern: re.Pattern) -> str:
+    value = pattern.sub("", str(text or ""))
+    value = re.sub(r"[（(]\s*[）)]", "", value)
+    value = re.sub(r"\s+([，,；;。：:])", r"\1", value)
+    value = re.sub(r"([，,；;])(?:\s*[，,；;])+", r"\1", value)
+    value = re.sub(r"^[\s，,；;。、：:]+", "", value)
+    value = re.sub(r"[\s，,；;、：:]+$", "", value)
+    return re.sub(r"[ \t]{2,}", " ", value).strip()
+
+
+def _clean_generated_tree(payload: object, evidence: list[dict], disease_name: str = "") -> tuple[dict, list[str]]:
     if not isinstance(payload, dict):
         raise DiseaseAtlasError("图谱模型返回的不是 JSON 对象")
     if not isinstance(payload.get("branches"), list) and isinstance(payload.get("tree"), dict):
@@ -467,6 +496,7 @@ def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, 
         item["id"]: _normalize_for_evidence(item.get("text") or "")
         for item in evidence
     }
+    source_ref_pattern = _source_ref_pattern(valid_ids)
     counter = {"nodes": 0}
     dropped_pct: list[str] = []
 
@@ -475,7 +505,7 @@ def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, 
             raise DiseaseAtlasError("图谱层级过深")
         if not isinstance(item, dict):
             raise DiseaseAtlasError("图谱节点格式不正确")
-        label = _clean_text(item.get("label"))
+        label = _strip_source_labels(_clean_text(item.get("label")), source_ref_pattern)
         if not label:
             raise DiseaseAtlasError("图谱节点名称不能为空")
         if len(label) > MAX_LABEL:
@@ -483,7 +513,7 @@ def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, 
         counter["nodes"] += 1
         if counter["nodes"] > MAX_NODE_COUNT:
             raise DiseaseAtlasError(f"图谱节点过多（最多 {MAX_NODE_COUNT} 个）")
-        detail = str(item.get("detail") or "").strip()
+        detail = _strip_source_labels(str(item.get("detail") or "").strip(), source_ref_pattern)
         if len(detail) > MAX_DETAIL:
             detail = detail[:MAX_DETAIL]
         pct = _clean_text(item.get("pct"))
@@ -504,6 +534,7 @@ def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, 
             if not tokens or not any(all(token in hay for token in tokens) for hay in cited_texts):
                 dropped_pct.append(f"{label}（{pct}）")
                 pct = ""
+        pct = _strip_source_labels(pct, source_ref_pattern)
         children_raw = item.get("children") or []
         if not isinstance(children_raw, list):
             raise DiseaseAtlasError("图谱子节点格式不正确")
@@ -513,14 +544,26 @@ def _clean_generated_tree(payload: object, evidence: list[dict]) -> tuple[dict, 
         return {"label": label, "detail": detail, "pct": pct, "children": children}
 
     cleaned_branches = [clean_node(branch, 0) for branch in branches]
-    root_detail = str(payload.get("rootDetail") or "").strip()[:MAX_DETAIL]
+    root_detail = _strip_source_labels(str(payload.get("rootDetail") or "").strip(), source_ref_pattern)[:MAX_DETAIL]
     notes_raw = payload.get("notes") or []
     if not isinstance(notes_raw, list):
         notes_raw = [str(notes_raw)] if notes_raw else []
-    notes = [_clean_text(item)[:MAX_NOTE] for item in notes_raw if _clean_text(item)]
+    notes = []
+    for item in notes_raw:
+        cleaned_note = _strip_source_labels(_clean_text(item), source_ref_pattern)
+        if cleaned_note:
+            notes.append(cleaned_note[:MAX_NOTE])
     if dropped_pct:
         note = "以下占比未能在所引用的原始资料中核对，已不显示：" + "、".join(dropped_pct[:30])
         notes.append(note[:MAX_NOTE])
+    if len(cleaned_branches) == 1 and disease_name:
+        only = cleaned_branches[0]
+        only_label = re.sub(r"[\s（）()·\-—]", "", str(only.get("label") or ""))
+        disease_key = re.sub(r"[\s（）()·\-—]", "", str(disease_name or ""))
+        if only.get("children") and only_label.startswith(disease_key):
+            if only.get("detail"):
+                root_detail = "；".join(part for part in (root_detail, only["detail"]) if part)[:MAX_DETAIL]
+            cleaned_branches = only["children"]
     return {
         "branches": cleaned_branches,
         "rootDetail": root_detail,
@@ -607,7 +650,7 @@ def generate_disease_atlas(
         logger.warning("疾病图谱模型返回无法解析「%s」: %s", disease_name, str(raw_text)[:300])
         raise DiseaseAtlasError("think 模型返回的图谱格式无法解析，请重试") from exc
 
-    tree, dropped_pct = _clean_generated_tree(payload, evidence)
+    tree, dropped_pct = _clean_generated_tree(payload, evidence, disease_name)
     model = str(getattr(result, "model", "") or "")
     provider = str(getattr(result, "provider", "") or "")
     generated_at = datetime.now().isoformat(timespec="seconds")

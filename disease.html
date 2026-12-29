@@ -2229,8 +2229,7 @@
                     badge = "系统自动生成图谱";
                     if (tree.model) parts.push(`模型：${tree.model}`);
                     if (tree.generated_at || tree.saved_at) parts.push(`生成于 ${tree.generated_at || tree.saved_at}`);
-                    if (Array.isArray(tree.source_ids) && tree.source_ids.length) parts.push(`依据：${tree.source_ids.join("、")}`);
-                    caption = "由 think 模型按留存来源重新读取原始资料生成，请以原始资料为准；系统自动生成版永久保留。";
+                    caption = "由 think 模型综合最新检索资料与公认医学知识生成；分类结构可由模型知识补全，百分比仅来自可核对的原始资料，具体以最新权威指南为准。系统自动生成版永久保留。";
                 } else {
                     badge = "人工修改图谱";
                     if (tree.updated_by) parts.push(`修改人：${tree.updated_by}`);
@@ -2427,10 +2426,7 @@
                 const tree = normalizeAtlasTree(response && response.tree);
                 if (!tree || tree.generator !== "think") throw new Error("think 模型返回的图谱结果不完整");
                 if (Array.isArray(response.warnings) && response.warnings.length) {
-                    const extra = response.warnings
-                        .filter(item => item && !String(item).startsWith("已过滤"))
-                        .map(item => `资料提示：${item}`);
-                    if (extra.length) tree.notes = [...(tree.notes || []), ...extra].slice(0, 100);
+                    console.info("图谱生成提示", response.warnings);
                 }
                 try {
                     await persistAtlasRecord(target, { auto: tree });
