@@ -96,7 +96,7 @@ def test_disease_crud_search_export_template(admin_client):
     assert created["主要治疗方式"] == "药物治疗；生活方式干预"
     assert created["治疗方案"] == "早期以生活方式干预和药物治疗为主"
     assert created["治疗手术名称"] == "介入手术"
-    assert created["是否存在特定机构开展"] == 1
+    assert created["是否存在特定机构开展"] == "是"
     assert created["全国发病人数"] == "1.2345万人"
     assert created["全国患病人数"] == "2.5万人"
     assert created["患者量"] == "50万人"

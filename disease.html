@@ -1797,6 +1797,11 @@
                 if (!result.value) return "—";
                 const value = result.value.fields ? result.value.fields[header] : "";
                 if (value === null || value === undefined || String(value).trim() === "") return "—";
+                if (header === "是否存在特定机构开展") {
+                    const raw = String(value).trim().toLowerCase();
+                    if (["1", "true", "是", "有", "开展"].includes(raw)) return "是";
+                    if (["0", "false", "否", "无", "未开展"].includes(raw)) return "否";
+                }
                 return cleanSourceLabels(value) || "—";
             };
             const citationsFor = (header) => {

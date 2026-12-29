@@ -340,6 +340,13 @@ def to_dict(row: Disease) -> dict:
         value = getattr(row, attr)
         if isinstance(value, datetime):
             value = value.strftime("%Y-%m-%d %H:%M:%S")
+        elif header == FLAG_HEADER:
+            if value is None or str(value).strip() == "":
+                value = ""
+            elif value in (1, True) or str(value).strip().lower() in {"1", "true", "是", "有", "开展"}:
+                value = "是"
+            elif value in (0, False) or str(value).strip().lower() in {"0", "false", "否", "无", "未开展"}:
+                value = "否"
         elif value is None and header not in NUMERIC_HEADERS and header != FLAG_HEADER:
             value = ""
         if value is not None and header in NUMERIC_HEADERS:
