@@ -373,6 +373,21 @@ def test_field_variants_keep_optional_title():
     assert all(item["text"] and item["sources"] for item in variants["疾病分型"])
 
 
+def test_field_variants_put_overview_first():
+    variants = disease_search._normalise_field_variants(
+        {
+            "疾病分型": [
+                {"title": "WHO分类", "text": "A", "sources": ["S1"]},
+                {"title": "皮肤亚型", "text": "B", "sources": ["S2"]},
+                {"title": "总览分型（HL/NHL）", "text": "淋巴瘤：霍奇金淋巴瘤；非霍奇金淋巴瘤", "sources": ["S1", "S2"]},
+            ]
+        },
+        {"S1", "S2"},
+    )
+    assert [item["title"] for item in variants["疾病分型"]][0].startswith("总览分型")
+    assert [item["title"] for item in variants["疾病分型"]][1:] == ["WHO分类", "皮肤亚型"]
+
+
 def test_disease_prompt_mentions_patient_journey_and_classification_titles():
     prompt = disease_search._build_messages("乳腺癌", [])[-1]["content"]
     assert "患者就诊旅程" in prompt
@@ -386,6 +401,9 @@ def test_disease_prompt_mentions_patient_journey_and_classification_titles():
     assert "不要用医院等级/类型代替具体医院名称" in prompt
     assert "只写医院等级/类型短列表" in prompt
     assert "“患者就诊旅程”不参与推断" in prompt
+    assert "总览分型" in prompt
+    assert "field_variants[\"疾病分型\"] 的第一个位置" in prompt
+    assert "霍奇金淋巴瘤" in prompt and "非霍奇金淋巴瘤" in prompt
 
 
 def test_patient_journey_header_replaces_removed_visit_reason_fields():

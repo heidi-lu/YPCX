@@ -1122,8 +1122,9 @@
             const text = part.trim();
             if (!text) continue;
             let pieces = [text];
-            if (text.length > 6 && /[及和与]/.test(text)) {
-                const split = splitTopLevelAtlas(text, ["以及", "及", "和", "与"]);
+            const hasPercent = /[%％]/.test(text);
+            if (text.length > 6 && (/及/.test(text) || (hasPercent && /[和与]/.test(text)))) {
+                const split = splitTopLevelAtlas(text, hasPercent ? ["以及", "及", "和", "与"] : ["以及", "及"]);
                 if (split.length > 1) {
                     const merged = [split[0]];
                     for (let i = 1; i < split.length; i++) {
