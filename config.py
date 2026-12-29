@@ -43,7 +43,7 @@ MARKET_LLM_MODEL = os.getenv("MARKET_LLM_MODEL", "deepseek-chat")
 # 4. 视觉大模型（PDF 解析）
 VISION_API_KEY = os.getenv("VISION_API_KEY", "")
 VISION_BASE_URL = os.getenv("VISION_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-VISION_MODEL = os.getenv("VISION_MODEL", "qwen3-vl-plus")
+VISION_MODEL = os.getenv("VISION_MODEL", "qwen3.7-plus")
 
 # 5. 数据库与 Redis
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
