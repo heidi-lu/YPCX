@@ -356,6 +356,24 @@
         .atlas-panel-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         .atlas-panel-meta { color: #64748b; font-size: 12px; line-height: 1.6; word-break: break-word; }
         .atlas-panel .atlas-scroll { max-height: 58vh; }
+        .el-dialog.is-fullscreen {
+            display: flex; flex-direction: column; width: 100vw; max-width: none; height: 100vh; margin: 0 !important;
+        }
+        .el-dialog.is-fullscreen .el-dialog__header { flex: 0 0 auto; }
+        .el-dialog.is-fullscreen .el-dialog__body {
+            flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+        }
+        .el-dialog.is-fullscreen .atlas-toolbar { flex: 0 0 auto; }
+        .el-dialog.is-fullscreen .atlas-panel {
+            flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; margin-bottom: 10px;
+        }
+        .el-dialog.is-fullscreen .atlas-panel:last-child { margin-bottom: 0; }
+        .el-dialog.is-fullscreen .atlas-panel-header { flex: 0 0 auto; }
+        .el-dialog.is-fullscreen .atlas-panel .atlas-scroll { flex: 1 1 auto; min-height: 0; max-height: none; }
+        .el-dialog.is-fullscreen .el-dialog__body > .atlas-scroll { flex: 1 1 auto; min-height: 0; max-height: none; }
+        .el-dialog.is-fullscreen .atlas-caption { flex: 0 0 auto; }
+        .el-dialog.is-fullscreen .atlas-loading-state,
+        .el-dialog.is-fullscreen .atlas-error-state { flex: 1 1 auto; min-height: 0; }
         .atlas-loading-state, .atlas-error-state { text-align: center; padding: 52px 24px; border: 1px solid #dbeafe; border-radius: 10px; background: #f8fbff; }
         .atlas-loading-state { color: #1d4ed8; display: flex; flex-direction: column; align-items: center; gap: 10px; }
         .atlas-loading-title { font-size: 15px; font-weight: 800; line-height: 1.6; }
@@ -779,16 +797,19 @@
         </div>
     </template>
 
-    <el-dialog v-model="atlasVisible" :title="atlasInfo ? atlasInfo.dialogTitle : '疾病图谱'" width="92%" top="4vh" append-to-body>
+    <el-dialog v-model="atlasVisible" :title="atlasInfo ? atlasInfo.dialogTitle : '疾病图谱'" width="92%" top="4vh" :fullscreen="atlasFullscreen" append-to-body @closed="atlasFullscreen = false">
         <template v-if="atlasInfo">
             <div class="atlas-toolbar">
                 <div class="atlas-toolbar-title">{{ atlasInfo.title }}</div>
-                <div class="atlas-toolbar-actions" v-if="atlasInfo.type === 'tree' || atlasInfo.type === 'image'">
-                    <el-button size="small" :disabled="atlasZoom <= 100" @click="zoomAtlas(-20)">− 缩小</el-button>
-                    <span class="atlas-zoom-text">{{ atlasZoom }}%</span>
-                    <el-button size="small" :disabled="atlasZoom >= 300" @click="zoomAtlas(20)">＋ 放大</el-button>
-                    <el-button size="small" @click="resetAtlasZoom">100%</el-button>
-                    <a v-if="atlasInfo.pageUrl" :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
+                <div class="atlas-toolbar-actions">
+                    <template v-if="atlasInfo.type === 'tree' || atlasInfo.type === 'image'">
+                        <el-button size="small" :disabled="atlasZoom <= 100" @click="zoomAtlas(-20)">− 缩小</el-button>
+                        <span class="atlas-zoom-text">{{ atlasZoom }}%</span>
+                        <el-button size="small" :disabled="atlasZoom >= 300" @click="zoomAtlas(20)">＋ 放大</el-button>
+                        <el-button size="small" @click="resetAtlasZoom">100%</el-button>
+                        <a v-if="atlasInfo.pageUrl" :href="atlasInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="atlas-open-link">新窗口打开</a>
+                    </template>
+                    <el-button size="small" type="primary" plain @click="toggleAtlasFullscreen">{{ atlasFullscreen ? '退出全屏' : '全屏展示' }}</el-button>
                 </div>
             </div>
             <div v-if="atlasInfo.type === 'loading'" class="atlas-loading-state">
@@ -1736,6 +1757,7 @@
             const atlasVisible = ref(false);
             const atlasInfo = ref(null);
             const atlasZoom = ref(100);
+            const atlasFullscreen = ref(false);
             let elapsedTimer = null;
 
             const stopTimer = () => {
@@ -2556,6 +2578,14 @@
                     setTimeout(drawAtlasTreeLines, 40);
                 });
             };
+            const toggleAtlasFullscreen = () => {
+                atlasFullscreen.value = !atlasFullscreen.value;
+                nextTick(() => {
+                    drawAtlasTreeLines();
+                    setTimeout(drawAtlasTreeLines, 80);
+                    setTimeout(drawAtlasTreeLines, 300);
+                });
+            };
             const splitDrugNames = (text) => String(text ?? "")
                 .split(/[;；、,，\r\n]+/)
                 .map((item) => item.trim())
@@ -2926,7 +2956,7 @@
                 useExample, searchDisease, valueText, citationsFor, hasVariants, variantsFor, sourceHref, sourceTitle, isWide, codeMatchTip, kindLabel,
                 refreshChanges, refreshVariantUpdates, refreshStatisticsUpdate, refreshFieldUpdates,
                 refreshUpdateChips, refreshUpdateCount, variantUpdateFor, variantUpdateDateLabel, scrollToRefreshField,
-                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, zoomAtlas, resetAtlasZoom, retryAtlas,
+                fieldHint, variantTitle, atlasForVariant, singleAtlasFor, openAtlas, openSingleAtlas, atlasVisible, atlasInfo, atlasZoom, atlasFullscreen, zoomAtlas, resetAtlasZoom, retryAtlas, toggleAtlasFullscreen,
                 hasEditableAtlasVariant, hasEditableSingleAtlas, downloadAtlasVariant, uploadAtlasVariant, downloadSingleAtlas, uploadSingleAtlasFile,
                 downloadPanelAtlas,
                 treatmentDrugNames, variantDrugNames, drugSearchUrl,
