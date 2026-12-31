@@ -30,7 +30,6 @@ from agent import (
 )
 import cde_source
 import nmpa_source
-from market_module.app import app as market_app
 from disease_terms import DISEASE_ALIASES, DISEASE_VARIANTS
 from disease_routes import router as disease_router
 
@@ -51,7 +50,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _page_file(name: str) -> FileResponse:
-    return FileResponse(os.path.join(BASE_DIR, name), media_type="text/html")
+    return FileResponse(
+        os.path.join(BASE_DIR, name),
+        media_type="text/html",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
 
 
 @app.get("/", include_in_schema=False)
@@ -84,7 +87,8 @@ def page_admin():
 
 @app.get("/market.html", include_in_schema=False)
 def page_market():
-    return _page_file("market.html")
+    # 市场信息模块已下线；旧地址统一回到药品信息页，页面文件和数据保留作回滚备份。
+    return RedirectResponse(url="/", status_code=302)
 
 
 @app.get("/disease", include_in_schema=False)
@@ -115,7 +119,6 @@ def disease_atlas_asset(filename: str):
 
 app.include_router(auth_router)
 app.include_router(disease_router)
-app.mount("/market-api", market_app)
 
 NHI_DICT, _NHI_INDEX, _NHI_ALIAS, _NHI_ALIAS_NAME, _NHI_NORM, _NHI_NORM_NAME = {}, {}, {}, {}, {}, {}
 _NHI_BASE = {}   # 去掉末端剂型词后的药名 -> [完整键]，用于跨剂型查找
@@ -170,11 +173,6 @@ _GLOBAL_QUERY_SEM = asyncio.Semaphore(max(1, int(os.getenv("QUERY_GLOBAL_CONCURR
 @app.on_event("startup")
 def startup():
     init_db()
-    try:
-        from market_module.models import MarketBase, engine as market_engine
-        MarketBase.metadata.create_all(bind=market_engine)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("市场库初始化失败: %s", exc)
     try:
         with SessionLocal() as s:
             cutoff = datetime.now() - timedelta(days=AUDIT_RETENTION_DAYS)
@@ -1311,6 +1309,7 @@ def flatten_to_rows(data: dict) -> list:
                 "data_note": notes,
                 "nhsa_pdf_url": "" if ind.get("_web_new") else base.get("nhsa_pdf_url", ""),
                 "nhsa_ppt_url": "" if ind.get("_web_new") else base.get("nhsa_ppt_url", ""),
+                "data_source": str(ind.get("_web_news_source") or ""),
                 "indication_short": ind_name, "indication_subtype": ind_subtype,
                 "_llm_indication": pi.get("_llm_indication", False),
                 "indication_full": ind_full or ind_name,

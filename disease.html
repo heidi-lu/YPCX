@@ -355,6 +355,7 @@
         }
         .atlas-panel-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         .atlas-panel-meta { color: #64748b; font-size: 12px; line-height: 1.6; word-break: break-word; }
+        .atlas-feedback-tip { margin-left: auto; color: #b45309; font-size: 12px; line-height: 1.5; font-weight: 600; text-align: right; }
         .atlas-panel .atlas-scroll { max-height: 58vh; }
         .el-dialog.is-fullscreen {
             display: flex; flex-direction: column; width: 100vw; max-width: none; height: 100vh; margin: 0 !important;
@@ -463,8 +464,7 @@
                 <span>疾病信息查询</span>
             </div>
             <div class="nav-links">
-                <button class="nav-btn" onclick="window.location.href='/'">药品基础库</button>
-                <button class="nav-btn" onclick="window.location.href='market.html'">市场信息</button>
+                <button class="nav-btn" onclick="window.location.href='/'">药品信息</button>
                 <button class="nav-btn active">疾病信息</button>
             </div>
             <div class="user-area" v-if="currentUser">
@@ -831,6 +831,7 @@
                             <span class="atlas-version-badge" :class="{ 'is-auto': panel.version === 'auto' }">{{ panel.badge }}</span>
                             <span v-if="panel.meta" class="atlas-panel-meta">{{ panel.meta }}</span>
                         </div>
+                        <span class="atlas-feedback-tip">需截图给 AI 修正，发现错误请反馈</span>
                         <el-button size="small" type="primary" plain @click="downloadPanelAtlas(panel.version)">下载可编辑图谱</el-button>
                     </div>
                     <div class="atlas-scroll">
@@ -940,38 +941,8 @@
         "是否存在特定机构开展": "是否只能在具备特定设备或资质的特定机构开展（是/否/空）",
         "特定机构说明/备注": "写明必须的设备、资质、医院等级限制等"
     };
-    const ATLAS_REGISTRY = [
-        {
-            key: "breast_pathology",
-            diseaseName: "乳腺癌",
-            title: "病理学分型图谱",
-            dialogTitle: "疾病图谱 · 病理学分型（S9）",
-            imageUrl: "/disease-atlas-assets/breast_pathology.png",
-            pageUrl: "/disease-atlas/breast_pathology",
-            match: (title, text) => /病理|组织学/.test(title) || /非浸润性癌|浸润性特殊癌|浸润性非特殊癌/.test(text),
-            caption: "按 D0003「疾病分型」中 S9 来源制作，放大可查看各类包含类型与特点。"
-        },
-        {
-            key: "breast_precision",
-            diseaseName: "乳腺癌",
-            title: "精准分子分型图谱",
-            dialogTitle: "疾病图谱 · 精准分子分型（S1）",
-            imageUrl: "/disease-atlas-assets/breast_precision.png",
-            pageUrl: "/disease-atlas/breast_precision",
-            match: (title, text) => /TNBC|SNF|复旦|精准/.test(title) || /TNBC|SNF|复旦/.test(text),
-            caption: "按 D0003「疾病分型」第 3 个变体的来源 S1（2027 版指南第 71–72 页）制作。"
-        },
-        {
-            key: "breast_molecular",
-            diseaseName: "乳腺癌",
-            title: "分子分型图谱",
-            dialogTitle: "疾病图谱 · 分子分型（S14）",
-            imageUrl: "/disease-atlas-assets/breast_molecular.png",
-            pageUrl: "/disease-atlas/breast_molecular",
-            match: (title, text) => /ER|PR|HER2|Ki-?67|管腔|分子亚型|分子分型/i.test(title + " " + text),
-            caption: "按 D0003「疾病分型」中 S14 来源制作；占比为来源概数，Ki-67 原页符号矛盾已在图中标注待核验。"
-        }
-    ];
+    // 不再使用预置静态疾病图谱：所有分型体系的“疾病图谱”都按当前总览动态生成。
+    const ATLAS_REGISTRY = [];
 
     const ATLAS_OPEN = "（(【[";
     const ATLAS_CLOSE = "）)】]";
@@ -1758,6 +1729,7 @@
             const atlasInfo = ref(null);
             const atlasZoom = ref(100);
             const atlasFullscreen = ref(false);
+            const atlasModelName = ref("");
             let elapsedTimer = null;
 
             const stopTimer = () => {
@@ -2067,7 +2039,9 @@
                 const text = String((variant && variant.text) || "").trim();
                 const sources = Array.isArray(variant && variant.sources) ? variant.sources.map(String) : [];
                 const key = `v${Number(index) + 1}_${atlasHashText([header, title, sources.join(","), text].join("\n"))}`;
-                const mode = /总览|概览|概述/.test(title) ? "overview" : "variant";
+                // 只有整体总览（题头以“总览/概览/概述”开头）才按全病种范围生成；
+                // 某个独立分型体系的总览（如“病理学分型”“分子分型总览”）只在该体系范围内展开。
+                const mode = /^(总览|概览|概述)/.test(title) ? "overview" : "variant";
                 return { kind: "variant", mode, header, variant, index, key, title, text, sources };
             };
             const atlasSingleTarget = (header) => {
@@ -2079,7 +2053,8 @@
                 const sources = Array.isArray(sourceIds) ? sourceIds.map(String) : [];
                 const variant = { text, sources, title: "疾病分型" };
                 const key = `s0_${atlasHashText([header, "疾病分型", sources.join(","), text.trim()].join("\n"))}`;
-                return { kind: "single", mode: "single", header, variant, index: 0, key, title: "疾病分型", text: text.trim(), sources };
+                // 单一分型体系已综合成全病种总览，按 overview 完整范围生成。
+                return { kind: "single", mode: "overview", header, variant, index: 0, key, title: "疾病分型", text: text.trim(), sources };
             };
             const registryAtlasForTarget = (target) => {
                 if (!target || !result.value) return null;
@@ -2114,7 +2089,7 @@
                 if (!target) return null;
                 const record = getAtlasRecord(target.key);
                 const auto = normalizeAtlasTree(record && record.auto);
-                return auto && auto.generator === "think" && Number(auto.atlas_version) >= 2 ? auto : null;
+                return auto && auto.generator === "think" && Number(auto.atlas_version) >= 5 ? auto : null;
             };
             const storedManualForTarget = (target) => {
                 if (!target) return null;
@@ -2426,7 +2401,7 @@
                     })
                 });
                 const tree = normalizeAtlasTree(response && response.tree);
-                if (!tree || tree.generator !== "think" || Number(tree.atlas_version) < 2) throw new Error("完整图谱生成结果不完整");
+                if (!tree || tree.generator !== "think" || Number(tree.atlas_version) < 5) throw new Error("完整图谱生成结果不完整");
                 if (Array.isArray(response.warnings) && response.warnings.length) {
                     console.info("图谱生成提示", response.warnings);
                 }
@@ -2443,7 +2418,7 @@
                     type: "loading",
                     dialogTitle: `疾病图谱 · ${target.title}`,
                     title: `${target.title} · 正在生成`,
-                    message: "正在生成完整分类结构，并核对最新检索资料与占比…",
+                    message: `${atlasModelName.value ? `${atlasModelName.value} 模型` : "AI 模型"}生成图谱中……`,
                     target,
                     targetKey: target.key
                 };
@@ -2927,6 +2902,12 @@
 
             onMounted(async () => {
                 if (!(await initAuth())) return;
+                try {
+                    const meta = await apiJson("/diseases/atlas/meta");
+                    atlasModelName.value = String((meta && meta.model) || "").trim();
+                } catch (error) {
+                    atlasModelName.value = "";
+                }
                 const params = new URLSearchParams(window.location.search);
                 const name = (params.get("name") || params.get("disease") || "").trim();
                 if (name) {

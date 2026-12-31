@@ -31,6 +31,7 @@ STAGE_MARKERS = (
     "轻度", "嗜酸性粒细胞升高",
 )
 STAGE_RE = re.compile(r"[ⅠⅡⅢⅣIVXivx0-9]+期")
+AGE_MARKERS = ("成人", "青少年", "儿童", "婴幼儿", "婴儿", "老年")
 PROMPT_HEAD = """你是药品适应症归一化器。不要使用任何病名别名词典、映射表或硬编码词表；只根据给定的全文和医学常识判断。
 
 规则：
@@ -38,7 +39,7 @@ PROMPT_HEAD = """你是药品适应症归一化器。不要使用任何病名别
 1.1 中文病名里最后一个病名才是大类，前面都是定语：慢性淋巴细胞白血病 → 白血病；小细胞肺癌 → 肺癌；套细胞淋巴瘤 → 淋巴瘤；非鳞状非小细胞肺癌 → 肺癌。
 2. 再找“原文中的具体疾病/亚型全称” subtype：如 非小细胞肺癌、肌层浸润性膀胱癌、全身型重症肌无力、三阴性乳腺癌。
 3. 如果原文只有大类本身，或没有更细的亚型：short = subtype = 疾病全称（如 系统性红斑狼疮、类风湿关节炎、干燥综合征）。
-4. 活动性、分期、转移、复发、一线/二线、术前/术后、中重度都不算 subtype，不能放进 subtype。
+4. 活动性、分期、转移、复发、一线/二线、术前/术后、中重度等单纯限定语通常不算 subtype，不能单独作为分型；但若同一疾病的不同获批适应症按人群/年龄分开（如成人 vs 青少年/儿童）或按不同联合方案分别获批，必须把能区分获批行的人群等限定保留到 subtype（例如 某疾病 / 成人型某疾病、某疾病 / 青少年型某疾病），不能把不同获批行归一成同一 short+subtype。
 4.1 例外一：哮喘的“嗜酸性/重度/过敏性”等表型或严重度可以保留为分型，如 哮喘 / 重度嗜酸粒细胞性哮喘。
 4.2 例外二：实体瘤带 MSI-H/dMMR、错配修复缺陷等分子标志时，必须把分子分型保留为 subtype，不能只写“实体瘤”，如 实体瘤 / 错配修复缺陷型或微卫星高度不稳定型实体瘤。
 5. 示例：非小细胞肺癌 → short=肺癌，subtype=非小细胞肺癌；肌层浸润性膀胱癌 → short=膀胱癌，subtype=肌层浸润性膀胱癌；全身型重症肌无力 → short=重症肌无力，subtype=全身型重症肌无力；结外NK/T细胞淋巴瘤 → short=淋巴瘤，subtype=结外NK/T细胞淋巴瘤；原发性免疫球蛋白A肾病 → short=IgA肾病，subtype=原发性免疫球蛋白A肾病；腺泡状软组织肉瘤 → short=软组织肉瘤，subtype=腺泡状软组织肉瘤；嗜酸性肉芽肿性多血管炎 → short=血管炎，subtype=嗜酸性肉芽肿性多血管炎；慢性鼻窦炎伴鼻息肉 → short=鼻窦炎，subtype=慢性鼻窦炎伴鼻息肉；哮喘 → short=哮喘，subtype=重度嗜酸粒细胞性哮喘；错配修复缺陷型或微卫星高度不稳定型实体瘤 → short=实体瘤，subtype=错配修复缺陷型或微卫星高度不稳定型实体瘤；默克尔细胞癌 → short=皮肤癌，subtype=默克尔细胞癌；系统性红斑狼疮 → short=subtype=系统性红斑狼疮。
@@ -193,6 +194,18 @@ def subset_valid(subtype: str, short: str, full: str) -> bool:
         return False
     if any(word in value for word in BAD_WORDS):
         return False
+    age_words = [word for word in AGE_MARKERS if word in value]
+    if age_words:
+        text = _norm(full)
+        remainder = value
+        for word in age_words:
+            if word not in text:
+                break
+            remainder = remainder.replace(word, "")
+        else:
+            if remainder and (remainder in text or remainder in _bare(full)
+                              or remainder in _strip_qualifiers(full)):
+                return True
     if "哮喘" in value:
         # 哮喘例外：允许“重度/嗜酸性”作为分型；仍拒绝分期/线数/术前术后
         if any(word in value for word in ("局部晚期", "转移性", "复发", "一线", "二线", "术前", "术后")):

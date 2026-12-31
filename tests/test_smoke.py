@@ -2432,7 +2432,10 @@ def test_admin_stats_and_audit(client):
             "manual_correction_rate", "accuracy_rate",
         ):
             assert key in period
-    for key in ("drug_queries", "disease_queries", "avg_drug_cost_cny", "avg_disease_cost_cny"):
+    for key in (
+        "drug_queries", "disease_queries", "avg_drug_cost_cny", "avg_disease_cost_cny",
+        "errors", "login_failed", "unauthorized", "login_abnormal",
+    ):
         assert key in data["today"]
         assert key in data["daily"][0]
     audit = client.get("/admin/audit?limit=5")
@@ -3633,3 +3636,232 @@ def test_hiv_infection_not_labeled_as_aids_and_keeps_insurance_status():
     )
     nhi = main.NHI_DICT["拉米夫定多替拉韦片|口服常释剂型"]
     assert main._insurance_result(nhi, full, "HIV感染") == "2022年进入"
+
+
+def test_dedupe_indications_merges_synonym_short_and_keeps_date():
+    import agent
+
+    full_prefix = (
+        "季节性过敏性鼻炎本品用于鼻用糖皮质激素联合抗组胺药物治疗后症状控制不佳的"
+        "成人中重度季节性过敏性鼻炎患者。"
+    )
+    full_plain = (
+        "本品用于鼻用糖皮质激素联合抗组胺药物治疗后症状控制不佳的"
+        "成人中重度季节性过敏性鼻炎患者。"
+    )
+    prod = {
+        "generic_name": "测试药",
+        "indications": [
+            {
+                "indication_short": "鼻炎",
+                "indication_subtype": "季节性过敏性鼻炎",
+                "indication_full": full_prefix,
+                "approval_country": "中国",
+            },
+            {
+                "indication_short": "过敏性鼻炎",
+                "indication_subtype": "季节性过敏性鼻炎",
+                "indication_full": full_plain,
+                "approval_country": "中国",
+                "approval_date": "2025-02-07",
+            },
+        ],
+    }
+    agent._dedupe_product_indications(prod)
+    assert len(prod["indications"]) == 1
+    kept = prod["indications"][0]
+    assert kept["indication_short"] == "过敏性鼻炎"
+    assert kept["approval_date"] == "2025-02-07"
+    assert agent._normalize_disease_with_dict("结节性瘙痒") == "结节性痒疹"
+    assert agent._normalize_disease_with_dict("鼻息肉") == "慢性鼻窦炎伴鼻息肉"
+
+
+def test_merge_duplicate_products_merges_same_brand_different_manufacturer():
+    import agent
+
+    generic = {
+        "generic_name": "某单抗注射液", "brand_name": "某商品名",
+        "manufacturer": "成都生产厂", "origin_type": "仿制",
+        "data_note": "参考原研", "_nmpa_reg_no": "S20240040",
+        "indications": [{"indication_short": "鼻炎", "indication_full": "鼻炎"}],
+    }
+    origin = {
+        "generic_name": "某单抗注射液", "brand_name": "某商品名",
+        "manufacturer": "原研持有人", "origin_type": "原研",
+        "indications": [{"indication_short": "结节性痒疹", "indication_full": "结节性痒疹"}],
+    }
+    products = [generic, origin]
+    agent._merge_duplicate_products(products)
+    assert len(products) == 1
+    assert products[0]["origin_type"] == "原研"
+    assert products[0]["manufacturer"] == "原研持有人"
+    assert products[0]["_nmpa_reg_no"] == "S20240040"
+    assert {x["indication_short"] for x in products[0]["indications"]} == {"鼻炎", "结节性痒疹"}
+
+
+def test_add_generics_skips_existing_brand(monkeypatch):
+    import agent
+
+    rows = [{
+        "manufacturer": "生产厂B", "brand_name": "某商品名", "reg_no": "H20240002",
+        "product_name": "某药片", "year": 2024, "dosage_form": "片剂",
+        "specification": "1mg", "reg_category": "3类",
+    }]
+    monkeypatch.setattr(
+        agent.nmpa_source, "list_domestic",
+        lambda *args, **kwargs: {"total": 1, "rows": rows},
+    )
+    products = [{
+        "generic_name": "某药片", "brand_name": "某商品名",
+        "manufacturer": "原研厂", "origin_type": "原研", "indications": [],
+    }]
+    info = agent._add_generics_from_nmpa(products, "某药片", set())
+    assert info["added"] == 0
+    assert len(products) == 1
+
+
+def test_approval_date_official_single_source_and_month_day():
+    from approval_dates import resolve_from_hits
+
+    hits = [{
+        "title": "某单抗获批新适应症",
+        "content": "12月25日，NMPA官网显示，某单抗获批新适应症，用于治疗结节性瘙痒。",
+        "url": "https://www.keymedbio.com/cn/newsd.html?id=8&type=2#1",
+        "date": "2026-12-28",
+    }]
+    got = resolve_from_hits(hits, "结节性瘙痒", "用于治疗成人中重度结节性瘙痒", "2024-09")
+    assert got and got["date"] == "2026-12-25"
+
+
+def test_indication_llm_keeps_age_qualified_subtype():
+    from indication_llm import subset_valid
+
+    full = "本品用于治疗青少年中重度特应性皮炎患者。"
+    assert subset_valid("青少年特应性皮炎", "特应性皮炎", full)
+    assert subset_valid("青少年中重度特应性皮炎", "特应性皮炎", full)
+    assert not subset_valid("中重度特应性皮炎", "特应性皮炎", full)
+
+
+def test_fill_missing_approval_dates_not_limited_to_two(monkeypatch):
+    import agent
+
+    calls = []
+
+    def fake_resolve(search_fn, generic, full, short, china_date):
+        calls.append(short)
+        return {"date": f"2026-01-{len(calls):02d}", "source": "https://www.keymedbio.com/news"}
+
+    monkeypatch.setattr(agent, "resolve_indication_approval_date", fake_resolve)
+    prod = {
+        "generic_name": "某单抗注射液", "brand_name": "某商品名",
+        "manufacturer": "原研厂", "origin_type": "原研",
+        "china_approval_date": "2024-09",
+        "indications": [
+            {"indication_short": "鼻炎", "indication_subtype": "季节性过敏性鼻炎",
+             "indication_full": "用于成人季节性过敏性鼻炎", "approval_country": "中国"},
+            {"indication_short": "鼻窦炎", "indication_subtype": "慢性鼻窦炎伴鼻息肉",
+             "indication_full": "用于成人慢性鼻窦炎伴鼻息肉", "approval_country": "中国"},
+            {"indication_short": "特应性皮炎", "indication_subtype": "成人特应性皮炎",
+             "indication_full": "用于成人中重度特应性皮炎", "approval_country": "中国"},
+            {"indication_short": "特应性皮炎", "indication_subtype": "青少年特应性皮炎",
+             "indication_full": "用于青少年中重度特应性皮炎", "approval_country": "中国"},
+        ],
+    }
+    agent._fill_missing_approval_dates([prod])
+    assert len(calls) == 4
+    assert all(ind.get("approval_date") for ind in prod["indications"])
+
+
+def test_add_recent_indications_from_news_keeps_age_rows(monkeypatch):
+    import agent
+    from types import SimpleNamespace
+
+    captured = {}
+    search_queries = []
+
+    def fake_search(*args, **kwargs):
+        search_queries.append(args[0])
+        return [{"title": "最新获批", "content": "新闻", "url": "https://www.keymedbio.com/news"}]
+
+    monkeypatch.setattr(agent, "ds_search", fake_search)
+
+    def fake_llm(*args, **kwargs):
+        captured["prompt"] = args[0]
+        return SimpleNamespace(indications=[
+            SimpleNamespace(indication_short="结节性瘙痒",
+                            indication_full="用于治疗成人中重度结节性瘙痒",
+                            approval_date="2026-12-25"),
+            SimpleNamespace(indication_short="特应性皮炎",
+                            indication_full="用于治疗青少年中重度特应性皮炎",
+                            approval_date="2026-10-15"),
+            SimpleNamespace(indication_short="鼻炎",
+                            indication_full="用于成人季节性过敏性鼻炎",
+                            approval_date="2025-02-07"),
+        ])
+
+    monkeypatch.setattr(agent, "_call_llm", fake_llm)
+    prod = {
+        "generic_name": "某单抗注射液", "brand_name": "某商品名", "origin_type": "原研",
+        "indications": [
+            {"indication_short": "特应性皮炎", "indication_subtype": "特应性皮炎",
+             "indication_full": "特应性皮炎本品用于治疗成人中重度特应性皮炎", "approval_country": "中国"},
+            {"indication_short": "过敏性鼻炎", "indication_subtype": "季节性过敏性鼻炎",
+             "indication_full": "季节性过敏性鼻炎本品用于成人季节性过敏性鼻炎", "approval_country": "中国"},
+        ],
+    }
+    agent._add_recent_indications_from_news([prod], "某单抗注射液")
+    assert search_queries == ["某商品名 最新获批适应症"]
+    assert "已有适应症不要重复" in captured["prompt"]
+    assert len(prod["indications"]) == 4
+    assert any("青少年" in str(x.get("indication_full")) for x in prod["indications"])
+    assert any("结节性痒疹" in str(x.get("indication_short")) or "结节性瘙痒" in str(x.get("indication_short"))
+               for x in prod["indications"])
+    assert not any(str(x.get("indication_full")) == "用于成人季节性过敏性鼻炎" for x in prod["indications"])
+    agent._dedupe_product_indications(prod)
+    subtypes = [str(x.get("indication_subtype") or "") for x in prod["indications"]]
+    assert any("青少年" in s for s in subtypes)
+    assert any("成人" in s for s in subtypes)
+
+
+def test_dedupe_indications_merges_synonym_short_when_dict_off(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(agent, "INDICATION_DICTS", False)
+    prod = {
+        "generic_name": "测试药",
+        "indications": [
+            {"indication_short": "鼻炎", "indication_subtype": "季节性过敏性鼻炎",
+             "indication_full": "季节性过敏性鼻炎本品用于鼻用糖皮质激素治疗后控制不佳的患者。",
+             "approval_country": "中国"},
+            {"indication_short": "过敏性鼻炎", "indication_subtype": "季节性过敏性鼻炎",
+             "indication_full": "本品用于鼻用糖皮质激素治疗后控制不佳的患者。",
+             "approval_country": "中国", "approval_date": "2025-02-07"},
+        ],
+    }
+    agent._dedupe_product_indications(prod)
+    assert len(prod["indications"]) == 1
+
+
+def test_approval_date_matches_disease_alias_and_age_population():
+    from approval_dates import _disease_matches
+
+    assert _disease_matches("12月25日获批，用于治疗结节性瘙痒", "成人中重度结节性痒疹")
+    assert not _disease_matches("10月15日获批，用于青少年中重度特应性皮炎", "成人特应性皮炎")
+
+
+def test_pdf_regex_prefix_and_vlm_plain_full_share_canonical_key():
+    import agent
+
+    plain = "本品用于鼻用糖皮质激素联合抗组胺药物治疗后症状控制不佳的成人中重度季节性过敏性鼻炎患者。"
+    regex = {
+        "indication_short": "季节性过敏性鼻炎",
+        "indication_subtype": "季节性过敏性鼻炎",
+        "indication_full": "季节性过敏性鼻炎" + plain,
+    }
+    vlm = {
+        "indication_short": "过敏性鼻炎",
+        "indication_subtype": "季节性过敏性鼻炎",
+        "indication_full": plain,
+    }
+    assert agent._strip_leading_disease_prefix(regex) == plain
+    assert agent._canonical_indication_full_key(regex) == agent._canonical_indication_full_key(vlm)

@@ -306,5 +306,12 @@
     "domain": "alphamabonc.com",
     "aliases": ["Alphamab"],
     "enabled": true
+  },
+  "康诺亚": {
+    "name": "康诺亚生物医药科技",
+    "list_url": "https://www.keymedbio.com/cn/news.html",
+    "domain": "keymedbio.com",
+    "aliases": ["康诺亚", "康诺亚生物医药科技", "成都康诺行生物医药科技", "KeyMed Biosciences"],
+    "enabled": true
   }
 }

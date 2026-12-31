@@ -14,7 +14,7 @@ from skill_vision_parser import (
     _extract_new_indication_dates,
     _extract_pdf_key_info,
 )
-from approval_dates import resolve_indication_approval_date
+from approval_dates import resolve_from_hits, resolve_indication_approval_date
 from disease_terms import ABBREVIATIONS, ALIASES_DICT, DISEASE_ALIASES, DISEASE_VARIANTS
 from indication_regex import (
     extract_approval_dates,
@@ -680,24 +680,37 @@ def _initial_indication_date_from_pdf(pdf_bytes: bytes, fallback_date: str = "")
     return section, date
 
 
-def _fill_missing_approval_dates(products: list[dict], limit: int = 2) -> None:
-    """通用补日期：只给“新增/新适应症”或纯网搜产品补，避免每个老适应症都搜一遍。"""
+def _fill_missing_approval_dates(products: list[dict], limit: int = 10) -> None:
+    """通用补适应症获批日期：官方公告/企业新闻稿单来源即可，普通媒体仍需双域名。"""
     filled = 0
+    search_cache: dict[tuple, dict | None] = {}
+
+    def _search_detail(query, max_results):
+        try:
+            return ds_search(query, max_results, detail=True)
+        except TypeError:
+            return ds_search(query, max_results)
+
     for prod in products:
         if filled >= limit:
             break
         # 百科补出来的原研行：日期不能沿用类似药的，宁可留空
         if prod.get("_from_baike") or prod.get("_from_web"):
             continue
+        # 仿制行不重复网搜；参考原研的行在函数末尾从原研已核实日期同步
+        if prod.get("origin_type") == "仿制":
+            continue
         generic = str(prod.get("generic_name") or "")
         brand = _clean_brand_name(prod.get("brand_name") or "")
         query_name = f"{generic} {brand}".strip()
         china_date = str(prod.get("china_approval_date") or "")
-        web_only = not (prod.get("nhsa_pdf_url") or prod.get("nhsa_ppt_url"))
         for ind in prod.get("indications", []):
             if filled >= limit:
                 break
-            if ind.get("approval_country", "中国") != "中国" or ind.get("approval_date"):
+            if ind.get("approval_country", "中国") != "中国":
+                continue
+            # 已有日期但没有来源的也重新核一次（例如旧材料只给了 YYYY-MM）
+            if ind.get("approval_date") and ind.get("approval_source"):
                 continue
             full = str(ind.get("indication_full") or "")
             # 查获批时间要用**具体病名（分型/全称）**：简称是大类（乳腺癌），
@@ -705,15 +718,230 @@ def _fill_missing_approval_dates(products: list[dict], limit: int = 2) -> None:
             short = str(ind.get("indication_subtype") or ind.get("indication_short") or "")
             if len(short) < 2 or not full:
                 continue
-            if not web_only and not re.search(r"新增|新适应症", full):
-                continue
-            got = resolve_indication_approval_date(ds_search, query_name, full, short, china_date)
+            cache_key = (query_name, short, full, china_date)
+            if cache_key in search_cache:
+                got = search_cache[cache_key]
+            else:
+                got = resolve_indication_approval_date(_search_detail, query_name, full, short, china_date)
+                search_cache[cache_key] = got
             if not got:
                 continue
             ind["approval_date"] = got["date"]
             ind["approval_source"] = got["source"]
             filled += 1
             logger.info(f"📅 补获批时间: {generic} / {short} -> {got['date']} ({got['source']})")
+
+    # 参考原研的仿制行：同适应症的获批时间可沿用原研已核实日期（data_note 已标参考原研）
+    origin_inds = [
+        ind
+        for prod in products
+        if prod.get("origin_type") in ("原研", "改良型新药")
+        for ind in (prod.get("indications") or [])
+        if ind.get("approval_country", "中国") == "中国" and ind.get("approval_date")
+    ]
+    if not origin_inds:
+        return
+    for prod in products:
+        if prod.get("origin_type") != "仿制" or "参考原研" not in str(prod.get("data_note") or ""):
+            continue
+        for ind in prod.get("indications") or []:
+            if ind.get("approval_country", "中国") != "中国" or ind.get("approval_date"):
+                continue
+            full_key = _canonical_indication_full_key(ind)
+            short_key = _indication_short_key_for_output(ind)
+            for oind in origin_inds:
+                if (
+                    (full_key and full_key == _canonical_indication_full_key(oind))
+                    or (
+                        short_key == _indication_short_key_for_output(oind)
+                        and str(ind.get("indication_subtype") or "").strip()
+                        == str(oind.get("indication_subtype") or "").strip()
+                    )
+                ):
+                    ind["approval_date"] = oind.get("approval_date", "")
+                    ind["approval_source"] = oind.get("approval_source", "")
+                    break
+
+
+def _add_recent_indications_from_news(products: list[dict], generic_name: str = "") -> None:
+    """搜索媒体报道并交叉核验来源，补充官方申报材料提交后新获批的适应症（通用规则）。"""
+    if not products:
+        return
+    targets = [
+        prod for prod in products
+        if prod.get("origin_type") in ("原研", "改良型新药")
+    ] or products[:1]
+    for prod in targets:
+        brand = _clean_brand_name(prod.get("brand_name") or "")
+        generic = str(prod.get("generic_name") or generic_name or "").strip()
+        if not generic and not brand:
+            continue
+        label = f"{brand}（通用名：{generic}）" if brand else generic
+        # 只保留最核心的一路查询；商品名为空时退回通用名，避免搜成泛词。
+        search_name = brand or generic
+        queries = [f"{search_name} 最新获批适应症".strip()] if search_name else []
+        hits: list[dict] = []
+        seen_urls: set[str] = set()
+        for query in dict.fromkeys(q for q in queries if q):
+            try:
+                res = ds_search(query, 8, detail=True)
+            except TypeError:
+                try:
+                    res = ds_search(query, 8)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("🆕 [最新获批新闻] %s 搜索失败: %s", generic, exc)
+                    res = []
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("🆕 [最新获批新闻] %s 搜索失败: %s", generic, exc)
+                res = []
+            for hit in res or []:
+                if not isinstance(hit, dict):
+                    continue
+                url = str(hit.get("url") or "").strip()
+                if not url or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                hits.append(hit)
+        if not hits:
+            logger.info("🆕 [最新获批新闻] %s 未搜索到相关资料", generic)
+            continue
+        logger.info("🆕 [最新获批新闻] %s 命中 %d 条资料，开始提取", generic, len(hits))
+        existing = list(prod.get("indications") or [])
+        existing_names: list[str] = []
+        for ind in existing:
+            full = str(ind.get("indication_full") or "")
+            subtype = str(ind.get("indication_subtype") or "").strip()
+            age = next(
+                (word for word in indication_llm.AGE_MARKERS if word in full or word in subtype),
+                "",
+            )
+            existing_label = f"{ind.get('indication_short') or ''}/{subtype}".strip("/")
+            if age:
+                existing_label += f"[{age}]"
+            if existing_label and existing_label not in existing_names:
+                existing_names.append(existing_label)
+        existing_hint = "、".join(existing_names[:30]) or "无"
+        def _hit_score(hit: dict) -> int:
+            title = str(hit.get("title") or "")
+            body = str(hit.get("summary") or hit.get("content") or hit.get("snippet") or "")
+            text = f"{title} {body}"
+            score = 0
+            if re.search(r"获批|批准|新适应症|新增适应症|获批上市", title):
+                score += 10
+            if re.search(r"新适应症|新增适应症|获批上市|获批新", text):
+                score += 3
+            if "医保" in title and "获批" not in title:
+                score -= 5
+            if "faqd" in str(hit.get("url") or ""):
+                score -= 3
+            return score
+
+        hit_lines = []
+        for idx, hit in enumerate(sorted(hits, key=_hit_score, reverse=True)[:18], 1):
+            title = str(hit.get("title") or "").strip()
+            content = str(
+                hit.get("summary") or hit.get("content") or hit.get("snippet") or ""
+            )
+            content = re.sub(r"\s+", " ", content)[:700]
+            hit_lines.append(
+                f"[{idx}] 标题：{title}\n网址：{hit.get('url') or ''}\n摘要：{content}"
+            )
+        prompt = f"""请从以下资料中逐条列出【{label}】在中国已获批、但不在已有列表中的适应症（包括申报材料提交后新获批/新增的）。
+严格输出JSON：{{"indications":[{{"indication_short":"极简病名","indication_full":"完整描述（保留原文人群/年龄限定）","population":"成人/青少年/儿童等，原文没有就留空","approval_date":"资料明确写出的获批日期 YYYY-MM-DD 或 YYYY-MM，没写就留空","source_url":"上述资料中支持本条的一条真实网址"}}]}}
+【死命令】
+1. 只提取资料中明确属于本药的、尚未在已有列表中的新获批/新增适应症；即标题/摘要明确写“获批上市/获批新适应症/新增第X项适应症”的，必须逐条提取，不要因为已有列表里有同类疾病就省略。
+2. 已有适应症不要重复输出：{existing_hint}。
+3. 同疾病但人群/年龄不同（如已有[成人]、新出现[青少年]或[儿童]）不算重复，必须单独输出。
+4. indication_full 必须保留原文的人群/年龄和限定条件；成人、青少年、儿童等不同获批适应症必须分别输出，不得合并成同名。
+5. source_url 必须从上述资料网址中选择真实存在的一条；找不到资料来源就不要输出这条。
+6. approval_date 只写摘要/正文里明确写出的获批日期，不得用网页元数据日期或药品上市/首次上市日期代替；资料没说就留空。
+7. 找不到就返回 "indications": []；不要编造。
+资料：
+{chr(10).join(hit_lines)}"""
+        result = _call_llm(prompt, WebPatchResult, stage="web")
+        items = getattr(result, "indications", None) or []
+        if not items:
+            logger.info("🆕 [最新获批新闻] %s 模型未提取到新增适应症 result=%s",
+                        generic, result.model_dump_json() if result else None)
+        added = 0
+
+        def _item_field(item, key):
+            if isinstance(item, dict):
+                return item.get(key, "")
+            return getattr(item, key, "")
+
+        for item in items:
+            raw_short = str(_item_field(item, "indication_short") or "").strip()
+            raw_full = str(_item_field(item, "indication_full") or raw_short).strip()
+            population = str(_item_field(item, "population") or "").strip()
+            if population and population not in raw_full:
+                raw_full = f"{raw_full}（{population}）"
+            if not raw_short and not raw_full:
+                continue
+            short_clean = _clean_disease_name(raw_short or raw_full[:20])
+            short = _normalize_disease_with_dict(short_clean) or short_clean
+            full = _clean_indication_text(raw_full or short)
+            if not short or not full:
+                continue
+            new_ages = [word for word in indication_llm.AGE_MARKERS if word in full]
+            skip = False
+            for ex in existing:
+                ex_full = str(ex.get("indication_full") or "")
+                ex_sub = str(ex.get("indication_subtype") or "").strip()
+                ex_short = (
+                    _normalize_disease_with_dict(str(ex.get("indication_short") or ""))
+                    or str(ex.get("indication_short") or "")
+                )
+                ex_ages = [
+                    word for word in indication_llm.AGE_MARKERS
+                    if word in ex_full or word in ex_sub
+                ]
+                age_diff = bool(new_ages) and not any(age in ex_ages for age in new_ages)
+                if not age_diff and (
+                    short == ex_short
+                    or (ex_sub and (ex_sub == short or ex_sub in full))
+                    or (
+                        full
+                        and _indication_full_key_for_output({"indication_full": full})
+                        == _indication_full_key_for_output({"indication_full": ex_full})
+                    )
+                ):
+                    skip = True
+                    break
+            if skip:
+                continue
+            source_url = str(_item_field(item, "source_url") or "").strip()
+            if source_url not in seen_urls:
+                source_url = ""
+                short_tokens = [tok for tok in (short, _clean_disease_name(raw_short)) if tok]
+                for hit in hits:
+                    text = " ".join(str(hit.get(key) or "") for key in ("title", "content", "summary", "snippet"))
+                    if any(tok in text for tok in short_tokens):
+                        source_url = str(hit.get("url") or "").strip()
+                        break
+            if not source_url and len(hits) == 1:
+                source_url = str(hits[0].get("url") or "").strip()
+            if not source_url:
+                continue
+            got_date = resolve_from_hits(
+                hits, short, full, str(prod.get("china_approval_date") or "")
+            )
+            new_ind = {
+                "indication_short": short,
+                "indication_full": full,
+                "approval_country": "中国",
+                # 日期只取同一批新闻资料里经证据句校验的结果（双域名或官方来源）
+                "approval_date": got_date["date"] if got_date else "",
+                "approval_source": got_date["source"] if got_date else "",
+                "guidelines": [],
+                "_web_new": True,
+                "_web_news_source": source_url,
+            }
+            prod.setdefault("indications", []).append(new_ind)
+            existing.append(new_ind)
+            added += 1
+        if added:
+            logger.info("🆕 [最新获批新闻] %s 补充 %d 条适应症", generic, added)
 
 
 def _fill_product_info_from_baike(products: list[dict]) -> None:
@@ -1694,13 +1922,41 @@ def _indication_full_key_for_output(ind: dict) -> str:
     return re.sub(r"[\s，,。；;：:、（）()\[\]【】•·\-—]+", "", text)
 
 
+def _canonical_indication_full_key(ind: dict) -> str:
+    """全文比较键：去掉开头的疾病名/分型前缀，避免同一段全文因前缀不同被当成两条。"""
+    text = str(ind.get("indication_full") or "")
+    for field in ("indication_subtype", "indication_short"):
+        name = str(ind.get(field) or "").strip()
+        if not name:
+            continue
+        prefix = _indication_full_key_for_output({"indication_full": name})
+        full_key = _indication_full_key_for_output({"indication_full": text})
+        if prefix and full_key.startswith(prefix):
+            text = full_key[len(prefix):]
+            break
+    return _indication_full_key_for_output({"indication_full": text})
+
+
+def _strip_leading_disease_prefix(ind: dict) -> str:
+    """PDF 正则抽取常保留「病名+本品…」前缀；显示/合并时把病名前缀去掉。"""
+    full = str(ind.get("indication_full") or "")
+    for field in ("indication_subtype", "indication_short"):
+        name = str(ind.get(field) or "").strip()
+        if not name or not full.startswith(name):
+            continue
+        rest = full[len(name):].lstrip("，,：:、 \t")
+        if rest.startswith(("本品", "适用于", "用于", "与常规", "联合")):
+            return rest
+    return full
+
+
 def _indication_short_key_for_output(ind: dict) -> str:
     short = str(ind.get("indication_short") or "").strip()
     return _normalize_disease_with_dict(short) or short
 
 
 def _dedupe_product_indications(prod: dict) -> None:
-    """同一产品内：去掉标点差异的重复；再丢掉包含同简称小条的“合并全文”行。"""
+    """同一产品内：去掉标点/前缀差异的重复；再丢掉包含同简称小条的“合并全文”行。"""
     items = [
         ind for ind in (prod.get("indications") or [])
         if str(ind.get("indication_short") or ind.get("indication_full") or "").strip()
@@ -1709,17 +1965,43 @@ def _dedupe_product_indications(prod: dict) -> None:
         prod["indications"] = items
         return
 
-    unique: list[dict] = []
-    seen: set[tuple] = set()
-    for ind in items:
-        key = (
-            _indication_short_key_for_output(ind),
-            str(ind.get("indication_subtype") or "").strip(),
-            _indication_full_key_for_output(ind),
+    standard_names = set(ALIASES_DICT.values())
+
+    def _quality(ind: dict) -> tuple:
+        short = str(ind.get("indication_short") or "").strip()
+        subtype = str(ind.get("indication_subtype") or "").strip()
+        return (
+            1 if subtype and subtype != short else 0,
+            len(subtype) if subtype and subtype != short else 0,
+            1 if short in standard_names else 0,
+            1 if str(ind.get("approval_date") or "").strip() else 0,
+            len(short),
+            len(str(ind.get("indication_full") or "")),
         )
-        if key in seen:
+
+    unique: list[dict] = []
+    index_by_key: dict[tuple, int] = {}
+    for ind in items:
+        raw_short = str(ind.get("indication_short") or "").strip()
+        normalized_short = _normalize_disease_with_dict(raw_short) or raw_short
+        if normalized_short != raw_short:
+            ind = {**ind, "indication_short": normalized_short}
+        short_key = _indication_short_key_for_output(ind)
+        subtype_raw = str(ind.get("indication_subtype") or "").strip()
+        # 人群/年龄限定是区分不同获批行的关键，不能交给别名字典抹平
+        if any(word in subtype_raw for word in indication_llm.AGE_MARKERS):
+            subtype_key = subtype_raw
+        else:
+            subtype_key = _normalize_disease_with_dict(subtype_raw) or subtype_raw
+        disease_key = subtype_key if subtype_key and subtype_key != short_key else short_key
+        full_key = _canonical_indication_full_key(ind)
+        key = (disease_key, full_key) if full_key else (disease_key, subtype_key, short_key)
+        if key in index_by_key:
+            old = unique[index_by_key[key]]
+            if _quality(ind) > _quality(old):
+                unique[index_by_key[key]] = ind
             continue
-        seen.add(key)
+        index_by_key[key] = len(unique)
         unique.append(ind)
 
     kept: list[dict] = []
@@ -1736,6 +2018,36 @@ def _dedupe_product_indications(prod: dict) -> None:
                 break
         if not redundant:
             kept.append(ind)
+
+    # 同一简称下若存在不同人群/年龄的获批行，给分型补上人群限定，避免同名同分型无法区分
+    groups: dict[str, list[dict]] = {}
+    for ind in kept:
+        groups.setdefault(_indication_short_key_for_output(ind), []).append(ind)
+
+    def _age_of(ind: dict) -> str:
+        text = f"{ind.get('indication_full') or ''} {ind.get('indication_subtype') or ''}"
+        return next((word for word in indication_llm.AGE_MARKERS if word in text), "")
+
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        ages = {_age_of(ind) for ind in group}
+        ages.discard("")
+        if len(ages) < 2:
+            continue
+        for ind in group:
+            age = _age_of(ind)
+            if not age:
+                continue
+            subtype = str(ind.get("indication_subtype") or "").strip()
+            if age in subtype:
+                continue
+            base = subtype
+            for word in (*indication_llm.AGE_MARKERS, "中重度", "重度", "轻度"):
+                base = base.replace(word, "")
+            base = base.strip() or _indication_short_key_for_output(ind)
+            if base:
+                ind["indication_subtype"] = f"{age}{base}"[:30]
     prod["indications"] = kept
 
 
@@ -1786,28 +2098,59 @@ def _normalize_indication_outputs(products: list[dict]) -> None:
 
 
 def _merge_duplicate_products(products: list[dict]) -> None:
-    """官方信息补全后，同一个「商品名+厂家」可能有多条产品，合并成一条（适应症按全文去重）。"""
-    merged: dict[tuple, dict] = {}
+    """官方信息补全后合并重复产品。
+
+    非空商品名相同的产品视为同一产品（MAH 与生产企业写法不同也会合并）；没有商品名时仍按厂家区分，
+    避免把不同厂家的仿制药误合。
+    """
+    grouped: dict[tuple, list[dict]] = {}
     order: list[tuple] = []
     for prod in products:
-        key = (str(prod.get("generic_name") or ""), str(prod.get("brand_name") or ""),
-               str(prod.get("manufacturer") or ""))
-        if key not in merged:
-            merged[key] = prod
+        generic = str(prod.get("generic_name") or "")
+        brand = str(prod.get("brand_name") or "").strip()
+        manufacturer = str(prod.get("manufacturer") or "")
+        key = (generic, brand, "" if brand else manufacturer)
+        if key not in grouped:
+            grouped[key] = []
             order.append(key)
+        grouped[key].append(prod)
+
+    def _rank(prod: dict) -> tuple:
+        origin = str(prod.get("origin_type") or "")
+        origin_rank = 0 if origin == "原研" else 1 if origin == "改良型新药" else 2
+        has_official = 0 if (prod.get("nhsa_pdf_url") or prod.get("nhsa_ppt_url")) else 1
+        return (
+            origin_rank,
+            has_official,
+            -len(prod.get("indications") or []),
+            -len(str(prod.get("brand_name") or "")),
+        )
+
+    merged_products: list[dict] = []
+    for key in order:
+        items = grouped[key]
+        if len(items) == 1:
+            merged_products.append(items[0])
             continue
-        base = merged[key]
+        base = min(items, key=_rank)
         existing = {_indication_key(x) for x in base.get("indications") or []}
-        for ind in prod.get("indications") or []:
-            if _indication_key(ind) not in existing:
-                base.setdefault("indications", []).append(ind)
-                existing.add(_indication_key(ind))
-        for field in ("china_approval_date", "dosage_form", "specification", "nhsa_pdf_url", "nhsa_ppt_url"):
-            if not str(base.get(field) or "").strip() and str(prod.get(field) or "").strip():
-                base[field] = prod[field]
-    if len(order) != len(products):
-        logger.info("🔗 合并重复产品: %d → %d", len(products), len(order))
-        products[:] = [merged[k] for k in order]
+        for prod in items:
+            if prod is base:
+                continue
+            for ind in prod.get("indications") or []:
+                if _indication_key(ind) not in existing:
+                    base.setdefault("indications", []).append(ind)
+                    existing.add(_indication_key(ind))
+            for field in ("china_approval_date", "dosage_form", "specification",
+                          "nhsa_pdf_url", "nhsa_ppt_url", "manual_url", "price_market"):
+                if not str(base.get(field) or "").strip() and str(prod.get(field) or "").strip():
+                    base[field] = prod[field]
+            if not base.get("_nmpa_reg_no") and prod.get("_nmpa_reg_no"):
+                base["_nmpa_reg_no"] = prod.get("_nmpa_reg_no")
+        merged_products.append(base)
+    if len(merged_products) != len(products):
+        logger.info("🔗 合并重复产品: %d → %d", len(products), len(merged_products))
+    products[:] = merged_products
 
 
 _VENDOR_PDF_URL_RE = re.compile(r"^https?://\S+\.pdf(?:[?#]\S*)?$", re.I)
@@ -2677,12 +3020,16 @@ def _add_generics_from_nmpa(products: list[dict], generic_name: str, existing_br
             continue
         if _judge_origin_by_reg(str(row.get("reg_category") or "")) in ("原研", "改良型新药"):
             continue
+        row_generic = str(row.get("product_name") or "").strip() or generic_name
         brand = _clean_brand_name(str(row.get("brand_name") or ""))
-        if brand and (brand in known_brands or not _is_plausible_brand(brand) or not _is_chinese_brand(brand)):
+        if brand and brand in known_brands:
+            logger.info("🌐 [NMPA] 同商品名产品已存在，跳过仿制建档: %s / %s",
+                        row_generic, brand)
+            continue
+        if brand and (not _is_plausible_brand(brand) or not _is_chinese_brand(brand)):
             brand = ""
         year = row.get("year")
         date = f"{year}年" if isinstance(year, int) and 1950 <= year <= 2100 else ""
-        row_generic = str(row.get("product_name") or "").strip() or generic_name
         products.append({
             "generic_name": row_generic,
             "brand_name": brand,
@@ -3475,6 +3822,7 @@ def _fetch_legacy_drug(drug_name: str, emit=None, normalize: bool = True) -> dic
         finally:
             for ind, original in restored:
                 ind["indication_full"] = original
+    _merge_duplicate_products(products)
     _normalize_indication_outputs(products)
     old_drug = _apply_old_drug_rule(products, nmpa, int(info.get("total") or 0))
     if old_drug:
@@ -3799,19 +4147,28 @@ def _fetch_new_drug_impl(
                 ]
                 _inherit_pdf_indication_fields(regex_inds, vlm_origins + ppt_origins)
                 # 正则只抽到部分适应症时不能覆盖 VLM 抽出的完整列表；
-                # 两边按全文合并去重，保留各自更准确的字段。
-                merged_inds = list(regex_inds)
-                seen_keys = {
-                    _indication_norm_key(i.get("indication_full") or i.get("indication_short"))
-                    for i in merged_inds
-                }
-                for ind in res.get("indications") or []:
-                    key = _indication_norm_key(
-                        ind.get("indication_full") or ind.get("indication_short")
+                # 两边先去掉「病名+本品…」这类前缀，再按规范全文+规格合并；同一个 NHSA 材料
+                # 经 PDF 正则和 VLM 两条路径抽出的同一适应症只保留一条。
+                merged_inds: list[dict] = []
+                seen_keys: set[tuple] = set()
+                for ind in [*regex_inds, *(res.get("indications") or [])]:
+                    clean_full = _strip_leading_disease_prefix(ind)
+                    if clean_full != str(ind.get("indication_full") or ""):
+                        ind = {**ind, "indication_full": clean_full}
+                    spec = (
+                        str(ind.get("specification") or "").strip()
+                        or _strength_from_text(ind.get("indication_full") or "")
                     )
-                    if key and key not in seen_keys:
-                        merged_inds.append(ind)
+                    key = (
+                        _canonical_indication_full_key(ind)
+                        or _indication_norm_key(ind.get("indication_short") or ""),
+                        spec,
+                    )
+                    if key[0] and key in seen_keys:
+                        continue
+                    if key[0]:
                         seen_keys.add(key)
+                    merged_inds.append(ind)
                 res["indications"] = merged_inds
 
         final_name = res.get("cover_drug_name") or g_name
@@ -4119,7 +4476,9 @@ def _fetch_new_drug_impl(
                 existing_hint = "；".join(
                     str(ind.get("indication_short") or "") for ind in existing_inds[:20]
                 )
-                hits_all = ds_search(
+                # 有官方 NHSA 档案时，申报后新获批统一由 _add_recent_indications_from_news
+                # 多查询+来源校验处理；这里不再用旧单次搜索重复提取。
+                hits_all = [] if has_official else ds_search(
                     f"{primary_generic_name} {clean_brand} 全部适应症 获批时间", 8
                 )
                 prompt_all = f"""请从以下资料中，提取【{clean_brand}】最近一年（{cutoff} 之后）新获批或新增的适应症。严格输出JSON：
@@ -4129,10 +4488,10 @@ def _fetch_new_drug_impl(
                 2. 下面这些已有适应症不要重复输出：{existing_hint or "无"}
                 3. 没有新适应症就返回 "indications": []。
                 资料：{hits_all}"""
-                res_all = _call_llm(prompt_all, WebPatchResult, stage="web")
+                res_all = _call_llm(prompt_all, WebPatchResult, stage="web") if hits_all else None
 
                 # 第二路：只搜最近一年新获批/新增的适应症
-                hits_latest = ds_search(
+                hits_latest = [] if has_official else ds_search(
                     f"{primary_generic_name} {clean_brand} 最新获批适应症 新增适应症 NMPA {cutoff}", 6
                 )
                 res_latest = _call_llm(f"""只提取【{clean_brand}】在 {cutoff} 之后新获批/新增的适应症。严格输出JSON：
@@ -4152,7 +4511,7 @@ def _fetch_new_drug_impl(
                         if not short: continue
                         new_inds.append({
                             "indication_short": short, "indication_full": ind.get("indication_full", short),
-                            "approval_country": "中国", "approval_date": _validate_date(ind.get("approval_date", "")),
+                            "approval_country": "中国", "approval_date": "",
                             "dosage_full": ind.get("dosage_full", ""), "guidelines": [],
                             "_web_new": True,
                         })
@@ -4164,21 +4523,6 @@ def _fetch_new_drug_impl(
                 if new_inds:
                     for ind in new_inds:
                         existing_china_inds.add(ind["indication_short"])
-                        
-                        if not ind.get("approval_date"):
-                            query = (
-                                f"{primary_generic_name} {clean_brand} {ind['indication_short']} "
-                                f"获批时间 {datetime.now().year} NMPA"
-                            )
-                            time_hits = ds_search(query, max_results=3)
-                            if time_hits:
-                                prompt_time = f"""从资料提取【{clean_brand}】针对【{ind['indication_short']}】的获批时间。只输出JSON：{{"date": "YYYY-MM"}}。资料：{time_hits}"""
-                                class TimeResult(BaseModel): date: str | None = ""
-                                time_res = _call_llm(prompt_time, TimeResult, stage="web")
-                                if time_res and time_res.date:
-                                    m = re.search(r'(\d{4})\D{0,3}(\d{1,2})', str(time_res.date))
-                                    if m: 
-                                        ind["approval_date"] = f"{m.group(1)}-{int(m.group(2)):02d}"
                     if has_official:
                         new_inds = _keep_recent_web_inds(new_inds, cutoff)
 
@@ -4269,6 +4613,7 @@ def _fetch_new_drug_impl(
     for prod in all_extracted_products:
         prod["generic_name"] = variant_normalized_name(prod.get("generic_name")) or str(prod.get("generic_name") or "")
     _merge_duplicate_products(all_extracted_products)
+    _add_recent_indications_from_news(all_extracted_products, primary_generic_name)
 
     emit(91, "查说明书链接")
     _fill_manual_links(all_extracted_products)

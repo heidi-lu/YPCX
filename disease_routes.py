@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from auth import actor_snapshot, require_admin, require_user, write_audit
+from config import THINK_MODEL
 from db import get_db
 from disease_atlas import DiseaseAtlasError, generate_disease_atlas
 from disease_search import DiseaseSearchError, run_disease_search
@@ -894,6 +895,12 @@ async def export_disease_atlas(payload: dict, _user=Depends(require_user)):
         media_type=XLSX_MEDIA,
         headers={"Content-Disposition": 'attachment; filename="disease_atlas.xlsx"'},
     )
+
+
+@router.get("/diseases/atlas/meta")
+def atlas_generation_meta(_user=Depends(require_user)):
+    """返回当前图谱生成使用的模型名，供前端加载提示展示。"""
+    return {"model": THINK_MODEL}
 
 
 @router.post("/diseases/atlas/generate")

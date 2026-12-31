@@ -49,15 +49,26 @@ def _baseline_tree():
 
 
 def test_knowledge_prompt_requires_complete_structure_not_simplified():
-    messages = disease_atlas.build_atlas_knowledge_messages("卵巢癌", "overview", "总览分型")
+    messages = disease_atlas.build_atlas_knowledge_messages(
+        "卵巢癌", "overview", "总览分型", "草稿：高级别浆液性癌约占70%～80%"
+    )
     system = messages[0]["content"]
     user = messages[1]["content"]
     assert "不得简化" in system
     assert "具体实体/亚型" in system
     assert "不能只在 detail 中用顿号罗列" in system
     assert "pct 必须是空字符串" in system
+    assert "不得把其他器官的模板生搬硬套" in system
+    assert "特定分类标准/版本" in system
+    assert "不得把草稿/标题未涵盖的其他大类并入图谱" in system
+    assert "不得因为草稿较简略而缩小图谱范围或省略大类" in system
+    assert "节点唯一与层级归属" in system
+    assert "树状图必须一层一层向下展开" in system
+    assert "三阴性型（TNBC）" in system
+    assert "HER2-enriched" in system
     assert "不得简化" in user
-    assert "即使标题含“总览/概览”" in user
+    assert "若 mode 为 overview 或标题含“总览/概览/概述”" in user
+    assert "草稿：高级别浆液性癌约占70%～80%" in user
 
 
 def test_annotation_messages_keep_full_structure_and_raw_evidence():
@@ -69,21 +80,41 @@ def test_annotation_messages_keep_full_structure_and_raw_evidence():
         [],
         _evidence(),
         _baseline_tree(),
+        "草稿：高级别浆液性癌约占70%～80%",
     )
     assert messages[0]["role"] == "system"
     assert "第二步：资料校准与占比标注" in messages[0]["content"]
     assert "不得简化" in messages[0]["content"]
-    assert "必须返回包含全部节点的完整最终树 JSON" in messages[0]["content"]
+    assert "范围优先" in messages[0]["content"]
+    assert "必须返回本次范围内全部节点的完整最终树 JSON" in messages[0]["content"]
     assert "最新权威指南" in messages[0]["content"]
     assert "不得根据模型知识或记忆填写任何百分比" in messages[0]["content"]
     assert "图谱给用户看的文字不得出现来源编号" in messages[0]["content"]
+    assert "节点唯一与层级归属" in messages[0]["content"]
+    assert "树状图必须一层一层向下展开" in messages[0]["content"]
     user = messages[1]["content"]
     assert "第一步生成的完整基础图谱" in user
+    assert "草稿：高级别浆液性癌约占70%～80%" in user
+    assert "超出范围的分支不保留" in user
     assert "高级别浆液性癌" in user
     assert "必须保留全部节点，不得简化" in user
     assert "[S1] 标题：WHO 分类原文" in user
     assert "日期：2020" in user
     assert "高级别浆液性癌约占70%～80%" in user
+
+
+def test_select_atlas_evidence_variant_limits_to_primary_sources():
+    selected = disease_atlas.select_atlas_evidence(
+        _evidence(), "测试病", "variant", ["S2"], [], "儿童淋巴瘤分型"
+    )
+    assert [item["id"] for item in selected] == ["S2"]
+
+
+def test_select_atlas_evidence_variant_falls_back_when_primary_missing():
+    selected = disease_atlas.select_atlas_evidence(
+        _evidence(), "测试病", "variant", ["S99"], [], "高级别浆液性癌"
+    )
+    assert [item["id"] for item in selected] == ["S1"]
 
 
 def test_clean_generated_tree_verifies_pct_against_cited_raw_sources():
@@ -189,6 +220,58 @@ def test_clean_generated_tree_unwraps_repeated_disease_root():
     assert "卵巢肿瘤总体分类说明" in tree["rootDetail"]
 
 
+def test_clean_generated_tree_nests_refinement_branch_under_existing_entity():
+    payload = {
+        "branches": [
+            {
+                "label": "基于ER/PR/HER2/Ki-67的经典分子分型",
+                "detail": "",
+                "pct": "",
+                "children": [
+                    {
+                        "label": "管腔B型 (Luminal B)",
+                        "detail": "",
+                        "pct": "",
+                        "children": [
+                            {"label": "管腔B型 HER2阳性 (Luminal B HER2-positive)", "detail": "ER阳性，HER2阳性", "pct": "", "children": []},
+                            {"label": "管腔B型 HER2阴性 (Luminal B HER2-negative)", "detail": "ER阳性，HER2阴性", "pct": "", "children": []},
+                        ],
+                    },
+                    {"label": "HER2阳性型 (HER2-enriched)", "detail": "HER2阳性，ER阴性及PR阴性", "pct": "", "children": []},
+                    {"label": "三阴性型 (Triple-Negative Breast Cancer, TNBC)", "detail": "ER、PR及HER2均为阴性", "pct": "", "children": []},
+                ],
+            },
+            {
+                "label": "三阴性乳腺癌(TNBC)进一步分子分型",
+                "detail": "在TNBC基础上结合基因检测进一步分型",
+                "pct": "",
+                "children": [
+                    {"label": "免疫调节型 (IM)", "detail": "", "pct": "", "children": []},
+                    {"label": "基底样型1 (BL1)", "detail": "", "pct": "", "children": []},
+                ],
+            },
+        ],
+        "rootDetail": "",
+        "notes": [],
+    }
+    tree, dropped = disease_atlas._clean_generated_tree(payload, [])
+    assert dropped == []
+    assert [item["label"] for item in tree["branches"]] == ["基于ER/PR/HER2/Ki-67的经典分子分型"]
+    classic = tree["branches"][0]
+    labels = [item["label"] for item in classic["children"]]
+    assert "HER2阳性型 (HER2-enriched)" in labels
+    assert "三阴性型 (Triple-Negative Breast Cancer, TNBC)" in labels
+    luminal_b = next(item for item in classic["children"] if item["label"].startswith("管腔B型"))
+    assert [item["label"] for item in luminal_b["children"]] == [
+        "管腔B型 HER2阳性 (Luminal B HER2-positive)",
+        "管腔B型 HER2阴性 (Luminal B HER2-negative)",
+    ]
+    tnbc = next(item for item in classic["children"] if item["label"].startswith("三阴性型"))
+    assert [item["label"] for item in tnbc["children"]] == ["免疫调节型 (IM)", "基底样型1 (BL1)"]
+    assert "进一步分型" in tnbc["detail"]
+    assert all("进一步分子分型" not in item["label"] for item in classic["children"])
+
+
 def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
     calls = {}
     sources = [
@@ -244,11 +327,13 @@ def test_generate_atlas_refetches_links_and_calls_think(monkeypatch):
     assert len(calls["rounds"]) == 2
     first, second = calls["rounds"]
     assert "第二步" not in first["messages"][0]["content"]
+    assert "草稿：高级别浆液性癌 70%-80%" in first["messages"][1]["content"]
     assert first["kwargs"]["stage"] == "think"
     assert first["kwargs"]["thinking"] is True
     assert first["kwargs"]["thinking_budget"] == disease_atlas.ATLAS_THINKING_BUDGET
     assert first["kwargs"]["json_mode"] is True
     assert "第二步：资料校准与占比标注" in second["messages"][0]["content"]
+    assert "草稿：高级别浆液性癌 70%-80%" in second["messages"][1]["content"]
     assert "原始资料：高级别浆液性癌约占70%~80%" in second["messages"][1]["content"]
     assert "高级别浆液性癌" in second["messages"][1]["content"]
     assert second["kwargs"]["thinking_budget"] == disease_atlas.ATLAS_ANNOTATION_THINKING_BUDGET

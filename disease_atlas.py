@@ -43,18 +43,24 @@ MAX_NOTES = 100
 MAX_DRAFT_CHARS = 16000
 MAX_ATLAS_EVIDENCE_CHARS = 22000
 ATLAS_THINKING_BUDGET = 8192
-ATLAS_ANNOTATION_THINKING_BUDGET = 2048
-ATLAS_ALGORITHM_VERSION = 2
+ATLAS_ANNOTATION_THINKING_BUDGET = 3072
+ATLAS_ALGORITHM_VERSION = 5
 
-ATLAS_KNOWLEDGE_SYSTEM_PROMPT = """你是一名资深医学分类学专家。请依据你训练中掌握的公认、最新权威分类知识（优先最新 WHO 分类、权威指南、行业共识和标准教科书），生成该疾病当前最标准、最完整的分类图谱。即使 clicked_title 含有“总览/概览”，也必须给出完整图谱，不得简化。严格只输出一个 JSON 对象，不要输出 Markdown、代码块或解释。
+ATLAS_KNOWLEDGE_SYSTEM_PROMPT = """你是一名资深医学分类学专家。请依据你训练中掌握的公认、最新权威分类知识（优先最新 WHO 分类、权威指南、行业共识和标准教科书），生成该疾病当前最标准、最完整的分类图谱。必须先判断本次是“总览/全病种完整分类”，还是“特定分类标准、特定文献口径或专题子集”的图谱，并严格按对应范围展开：不得简化，也不擅自扩大范围。严格只输出一个 JSON 对象，不要输出 Markdown、代码块或解释。
 
 要求：
 1. 完整到具体实体/亚型：从大类、亚类到具体疾病或病理亚型逐级展开。每个具体实体各自成为独立节点，不能把多个实体合并到一个节点，也不能只在 detail 中用顿号罗列来代替子节点。不要只列最常见的类型而省略其他公认大类。
-2. 如果疾病是肿瘤且标题指向 WHO/权威肿瘤分类，必须覆盖该分类体系中适用的大类并逐类展开：上皮性肿瘤（含各组织学类型的良性/交界性/恶性具体亚型、其他癌）、间叶肿瘤、混合性上皮-间叶肿瘤、性索-间质肿瘤（纯间质、纯性索、混合性及各自亚型）、生殖细胞肿瘤（含成熟/未成熟畸胎瘤、无性细胞瘤、卵黄囊瘤、胚胎性癌、绒毛膜癌、混合性生殖细胞肿瘤及单胚层畸胎瘤/皮样囊肿来源肿瘤）、生殖细胞-性索-间质肿瘤、杂类肿瘤、瘤样病变（注明不是真性肿瘤）、转移性肿瘤等。有良性/交界性/恶性分层的，三类都要展开到具体实体，不能只给大类。
+2. 图谱范围按以下通用规则判断（优先级从高到低）：
+   - 总览优先：若 mode 为 overview，或标题含“总览/概览/概述”，必须生成该疾病/器官/系统最完整、最权威的分类图谱，而不是只列恶性子集或常见大类；此时变体草稿只作为主题线索，不得因为草稿较简略而缩小图谱范围或省略大类。必须依据该病最新的 WHO/权威分类目录，覆盖其适用的全部主要大类并逐类展开到具体实体：良性、癌前/交界性或低度恶性潜能、恶性、少见/其他癌、间叶性肿瘤、混合性肿瘤、独立的其他大类、杂类肿瘤、瘤样病变（注明不是真性肿瘤）、转移性肿瘤等。有良性/交界性/恶性分层的，各层都要展开到具体实体，不能只给大类或只列常见类型。具体包含哪些类别和名称，必须遵循该疾病的权威分类，不得把其他器官的模板生搬硬套。正式输出前，必须先默想该病最新权威分类目录的全部一级和二级大类并逐一核对，确保全部出现；特别注意容易被省略的间叶性肿瘤、混合性肿瘤、与该病主类并列的独立大类、杂类肿瘤、瘤样病变和转移性肿瘤。
+   - 非总览变体：若 mode 不是 overview 且标题不含总览/概览/概述，但标题或变体草稿指向特定分类标准/版本（如某年版 WHO 分类、某指南/共识分类）、特定文献/综述口径，或特定专题子集（如某类亚型、分子分型、分级、分期、病理类型及其占比等），必须严格按该标准/草稿写明的范围、分类体系和术语展开：生成该范围内的完整层级和具体实体，不简化范围内已有类别和亚型，也不得把草稿/标题未涵盖的其他大类并入图谱。
+   - 若既不是总览、也没有明确的特定标准/专题范围，但变体草稿明确要求全病种/全器官完整分类，则生成全病种完整分类；其余情况以变体草稿实际描述的分类范围为准。
 3. 不得留空壳：只输出能实际展开的节点；不要生成只有大类名称却没有 children 的节点（真正无需下级的实体叶子除外）。不确定的极罕见细枝末节可以省略，但公认的主要类别和常见亚型不能省略。
 4. 遵守 clicked_title 指定的分类体系/版本；不得把互不相容的分类体系混拼；同义名合并；带限定词的名称保持完整；不要把“等”“……”或“其他”单独做成节点。
 5. 本步骤只做完整分类结构：所有节点的 pct 必须是空字符串，sources 必须是空数组 []。不要去猜百分比，占比由下一步读取检索资料后再标注。
 6. rootDetail 写简短说明；notes 写分类标准或版本说明；不要重复疾病名根节点；不要输出空节点。
+7. 命名优先使用规范原文名称、标准缩写或规范译名，不要生造或混用不常见译名。
+8. 节点唯一与层级归属：同一实体/亚型在整个图谱中只能出现一次。若某个实体已有节点，而草稿又给出它的进一步分型/亚型，必须把进一步分型作为该实体节点的 children，不能另立一个与该实体并列、名称里又包含该实体的分支（例如“三阴性型（TNBC）”的进一步分子分型必须挂在“三阴性型（TNBC）”节点下，不能再出现“三阴性乳腺癌（TNBC）进一步分子分型”这样的顶层/并列分支）。真正互不隶属的分类维度才可并列。名称相近但定义不同的亚型不得误合并、也不得重复：如 HER2 阳性型（HER2-enriched，ER阴性/PR阴性/HER2阳性）与管腔B型 HER2 阳性（ER/PR阳性且HER2阳性）是两个不同亚型，应各自保留。
+9. 树状图必须一层一层向下展开：从最高层分类开始，先一级大类，再在其 children 中逐级展开亚类、具体疾病/亚型，直到最终叶子节点；下层必须挂在所属上层节点下，不要把不同层级或同一实体的进一步分型摊平成并列节点。
 
 输出格式：
 {
@@ -72,10 +78,12 @@ ATLAS_KNOWLEDGE_SYSTEM_PROMPT = """你是一名资深医学分类学专家。请
 }"""
 
 ATLAS_ANNOTATION_GUARD = """【第二步：资料校准与占比标注】
-你正在审核第一步生成的“基础完整图谱”。必须遵守：
-1. 首要任务是保留完整结构：不得简化、不要删减大类或具体亚型，不要因为检索资料没提到某个类别就删除它，也不要把多个节点合并。必须返回包含全部节点的完整最终树 JSON，不能只输出修改项。
-2. 只有检索到的最新权威指南/WHO/共识明确指出基础图谱某处需要更新时，才修改相应分类/命名；最新指南优先于模型知识。旧百科、科普和普通网页没有提到某类别，不构成删除理由。
-3. 百分比只能来自检索资料原文，不能根据模型记忆补；非空 pct 必须附实际支持它的 sources；没有可核对来源的 pct 留空。其他标注、格式和来源编号隐藏要求继续遵守。"""
+你正在审核第一步生成的“基础图谱”，必须结合本次 clicked_title、mode 和变体草稿确定图谱范围。必须遵守：
+1. 范围优先：mode 为 overview 或标题含“总览/概览/概述”时，必须生成该病最完整权威分类；草稿只作主题线索，不得因草稿简略而缩小范围。非总览的特定分类标准/版本、特定文献口径或专题子集，只生成该标准/草稿写明的范围与分类体系，不得为追求“完整”把草稿未涵盖的其他大类并进来。两种情况下都不得简化范围内已有的分类层级。
+2. 在范围内保留并补全：不得删减范围内基础图谱的大类或具体亚型，不要因为检索资料没提到某个类别就删除它，也不要把多个节点合并。若范围内漏掉了公认大类或关键具体亚型，应在保留现有节点基础上补入；若基础图谱含明显超出本次变体范围的分支，可移除范围外分支。总览/概览类必须逐项核对基础图谱是否覆盖权威分类的全部主要大类（含间叶性、混合性、独立大类、杂类、瘤样病变、转移性），遗漏必须补入后才能输出。必须返回本次范围内全部节点的完整最终树 JSON，不能只输出修改项。
+3. 只有检索到的最新权威指南/WHO/共识明确指出范围内某处需要更新时，才修改相应分类/命名；最新指南优先于模型知识。旧百科、科普和普通网页没有提到某类别，不构成删除理由。
+4. 百分比只能来自检索资料原文，不能根据模型记忆补；非空 pct 必须附实际支持它的 sources；没有可核对来源的 pct 留空。其他标注、格式和来源编号隐藏要求继续遵守。
+5. 节点唯一与层级归属：同一实体/亚型在整个图谱中只能出现一次；进一步分型必须挂在所属实体节点下作为 children，不得复制该实体另起并列分支；名称相近但定义不同的亚型不得误合并（如 HER2 阳性型/HER2-enriched 与管腔B型 HER2 阳性是两个不同亚型）。"""
 
 ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责综合原始检索资料和公认医学知识，生成该疾病当前最标准、最完整、最实用的疾病分类图谱。检索模型已经生成的草稿只是待审核线索，可能有错误、遗漏或混用口径；不要照抄，也不要被它限制。
 
@@ -88,6 +96,8 @@ ATLAS_SYSTEM_PROMPT = """你是一名资深医学分类学专家，负责综合�
 5. 带限定词的疾病名称必须保持完整。例如“弥漫性大B细胞淋巴瘤非特指型”是一个完整节点，不能拆成“弥漫性大B细胞淋巴瘤”和“非特指型”两个节点；同一实体的不同写法应合并，不要产生重复分支。
 6. 括号内子类、明确列出的下级分类和表格层级写入 children。具体疾病、亚型、其他癌、间叶肿瘤、性索-间质各类等应作为有名称的子节点展开，不要只在 detail 里用顿号罗列。不要把“等”“……”或“其他”单独做成节点。无法确认上下位关系时保持并列，不要强行归类。
 7. 根节点不重复输出疾病名。树应按照该疾病实际分类体系完整展开到具体亚型，不人为截断主要类别；同一层级优先保持互斥、清楚、标准。
+7.1 节点唯一与层级归属：同一实体/亚型在整个图谱中只能出现一次；进一步分型、再分型必须挂在已有实体节点下作为 children，不得把该实体再复制成另一个并列分支（例如 TNBC 的进一步分子分型应挂在“三阴性型（TNBC）”下，而不是另起“三阴性乳腺癌（TNBC）进一步分子分型”分支）。名称相近但定义不同的亚型不得误合并：如 HER2 阳性型（HER2-enriched，ER阴性/PR阴性/HER2阳性）与管腔B型 HER2 阳性（ER/PR阳性且HER2阳性）应各自保留。
+7.2 树状图必须一层一层向下展开：从最高层分类开始，先一级大类，再在其 children 中逐级展开亚类、具体疾病/亚型，直到最终叶子节点；下层必须挂在所属上层节点下，不要把不同层级或同一实体的进一步分型摊平成并列节点。
 
 【二、占比规则】
 
@@ -373,9 +383,18 @@ def select_atlas_evidence(
         return []
     primary = set(_normalize_ids(primary_sources))
     proportions = set(_normalize_ids(proportion_sources))
+    candidates = evidence
+    if mode == "variant" and primary:
+        primary_items = [
+            item
+            for item in evidence
+            if item["id"] in primary and str(item.get("text") or "").strip()
+        ]
+        if primary_items:
+            candidates = primary_items
     terms = _draft_terms(draft_text)
     ranked: list[tuple[int, int, dict]] = []
-    for index, item in enumerate(evidence):
+    for index, item in enumerate(candidates):
         sid = item["id"]
         text = str(item.get("text") or "")
         normalized = _normalize_match_text(text)
@@ -396,7 +415,7 @@ def select_atlas_evidence(
                 index,
                 item,
             )
-            for index, item in enumerate(evidence)
+            for index, item in enumerate(candidates)
         ]
         ranked.sort(key=lambda row: (row[0], row[1]))
     selected: list[dict] = []
@@ -445,18 +464,31 @@ def _evidence_blocks(evidence: list[dict]) -> list[str]:
     return blocks
 
 
-def build_atlas_knowledge_messages(disease_name: str, mode: str, variant_title: str) -> list[dict]:
+def build_atlas_knowledge_messages(
+    disease_name: str,
+    mode: str,
+    variant_title: str,
+    draft_text: str = "",
+) -> list[dict]:
     task = json.dumps(
-        {"mode": mode, "clicked_title": variant_title, "requirement": "完整图谱，不简化"},
+        {
+            "mode": mode,
+            "clicked_title": variant_title,
+            "requirement": "图谱范围与 clicked_title 和变体草稿一致；范围内完整展开，不简化",
+        },
         ensure_ascii=False,
         indent=2,
     )
+    draft = str(draft_text or "").strip()
     user = f"""疾病名称：{disease_name}
 
 【本次生成对象】
 {task}
 
-请依据你掌握的公认最新权威分类知识生成完整图谱并只返回 JSON。即使标题含“总览/概览”，也必须展开到大类和具体亚型，不得简化。"""
+【该变体的草稿文本（用于判断主题；mode 为 overview 或总览/概览类时不得据此缩小范围）】
+{draft or "（当前未提供草稿文本，按 clicked_title、mode 和通用权威分类规则判断范围）"}
+
+请依据你掌握的公认最新权威分类知识，严格按照上述范围规则生成图谱并只返回 JSON。若 mode 为 overview 或标题含“总览/概览/概述”，必须生成该病完整权威分类并展开到大类和具体亚型，不得简化，也不得因为草稿简略而缩小范围；输出前按权威分类目录逐项自检全部主要大类是否齐全（尤其间叶性、混合性、并列的独立大类、杂类、瘤样病变、转移性）。若属于特定分类标准、综述口径或专题子集，只生成该范围内的完整分类，不得并入范围外大类。"""
     return [
         {"role": "system", "content": ATLAS_KNOWLEDGE_SYSTEM_PROMPT},
         {"role": "user", "content": user},
@@ -471,6 +503,7 @@ def build_atlas_messages(
     proportion_sources: list[str],
     evidence: list[dict],
     baseline_tree: dict,
+    draft_text: str = "",
 ) -> list[dict]:
     blocks = _evidence_blocks(evidence)
     task = json.dumps(
@@ -484,10 +517,14 @@ def build_atlas_messages(
         indent=2,
     )
     baseline = json.dumps(baseline_tree, ensure_ascii=False, separators=(",", ":"))
+    draft = str(draft_text or "").strip()
     user = f"""疾病名称：{disease_name}
 
 【本次校准对象】
 {task}
+
+【该变体的草稿文本（用于判断主题；mode 为 overview 或总览/概览类时不得据此缩小范围）】
+{draft or "（当前未提供草稿文本，按 clicked_title、mode 和通用权威分类规则判断范围）"}
 
 【第一步生成的完整基础图谱（必须保留全部节点，不得简化）】
 {baseline}
@@ -495,7 +532,7 @@ def build_atlas_messages(
 【原始检索资料（根据留存的来源链接重新读取；用于识别最新权威指南、核对事实和占比）】
 {chr(10).join(blocks)}
 
-请在不删减基础图谱任何大类或具体亚型的前提下，依据资料中最新权威指南核对/更新必要内容，并仅从上述资料原文标注占比；没有可核对来源的 pct 留空。返回包含全部节点的完整最终图谱 JSON，图上文字不要出现来源编号。"""
+请先按 clicked_title、mode 与本变体草稿确认图谱范围：mode 为 overview 或总览/概览类图谱必须保留并补全该病完整权威分类的全部节点（草稿较简略也不得缩小范围）；特定标准/综述/专题变体仅保留并补全该范围内的节点，超出范围的分支不保留。在范围内不得删减基础图谱任何大类或具体亚型的前提下，依据资料中最新权威指南核对/更新必要内容，并仅从上述资料原文标注占比；没有可核对来源的 pct 留空。返回本次范围内包含全部节点的完整最终图谱 JSON，图上文字不要出现来源编号。"""
     return [
         {"role": "system", "content": f"{ATLAS_ANNOTATION_GUARD}\n\n{ATLAS_SYSTEM_PROMPT}"},
         {"role": "user", "content": user},
@@ -537,6 +574,105 @@ def _strip_source_labels(text: object, pattern: re.Pattern | None) -> str:
     value = re.sub(r"^[\s，,；;。、：:]+", "", value)
     value = re.sub(r"[\s，,；;、：:]+$", "", value)
     return re.sub(r"[ \t]{2,}", " ", value).strip()
+
+
+_REFINEMENT_MARKER_RE = re.compile(r"(进一步|再分型|细分|亚型分型|亚型分类|子分型)")
+
+
+def _atlas_alias_keys(label: str) -> set[str]:
+    """节点名可匹配的别名键：主名称、括号内名称、缩写等，用于识别重复实体。"""
+    text = _clean_text(label)
+    if not text:
+        return set()
+    keys: set[str] = set()
+    for chunk in re.findall(r"[（(]([^（）()]+)[）)]", text):
+        for part in re.split(r"[,，;；、/]+", chunk):
+            key = _label_key(part)
+            if len(key) >= 2:
+                keys.add(key)
+    main = re.sub(r"[（(][^（）()]*[）)]", "", text)
+    main_key = _label_key(main)
+    if len(main_key) >= 2:
+        keys.add(main_key)
+    core = re.sub(r"(型|类|亚型|分型)$", "", main_key)
+    if len(core) >= 2:
+        keys.add(core)
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", text):
+        if token.upper() == token or len(token) >= 4:
+            key = _label_key(token)
+            if len(key) >= 3:
+                keys.add(key)
+    return keys
+
+
+def _walk_atlas_nodes(nodes: list[dict]):
+    for node in nodes:
+        yield node
+        yield from _walk_atlas_nodes(node.get("children") or [])
+
+
+def _append_unique_children(target: dict, incoming: list[dict]) -> None:
+    existing = {
+        _label_key(child.get("label")): child
+        for child in (target.get("children") or [])
+    }
+    for child in incoming:
+        key = _label_key(child.get("label"))
+        same = existing.get(key) if key else None
+        if same is None:
+            target.setdefault("children", []).append(child)
+            if key:
+                existing[key] = child
+            continue
+        if child.get("detail") and not same.get("detail"):
+            same["detail"] = child["detail"]
+        if child.get("pct") and not same.get("pct"):
+            same["pct"] = child["pct"]
+        _append_unique_children(same, child.get("children") or [])
+
+
+def _merge_refinement_branches(branches: list[dict]) -> list[dict]:
+    """把“XX进一步分型”这类并列分支并入已有的 XX 节点，避免同一实体出现两次。
+
+    仅处理带明确“进一步/再分型/细分”等字样的分支，并且要求能在其他位置找到
+    同名/同缩写的已存在节点；不按名称相似度合并真正不同的亚型。
+    """
+    remaining = list(branches)
+    changed = True
+    while changed:
+        changed = False
+        all_nodes = [node for branch in remaining for node in _walk_atlas_nodes([branch])]
+        for index, branch in enumerate(remaining):
+            label = _clean_text(branch.get("label"))
+            marker = _REFINEMENT_MARKER_RE.search(label)
+            if not marker:
+                continue
+            branch_aliases = _atlas_alias_keys(label)
+            before = label[:marker.start()].strip(" （()-—")
+            if before:
+                branch_aliases |= _atlas_alias_keys(before)
+            subtree_ids = {id(node) for node in _walk_atlas_nodes([branch])}
+            best = None
+            best_score = 0
+            for candidate in all_nodes:
+                if id(candidate) in subtree_ids:
+                    continue
+                common = branch_aliases & _atlas_alias_keys(str(candidate.get("label") or ""))
+                score = max((len(key) for key in common), default=0)
+                if score > best_score:
+                    best = candidate
+                    best_score = score
+            if best is None or best_score < 3:
+                continue
+            detail = str(branch.get("detail") or "").strip()
+            if detail and detail not in str(best.get("detail") or ""):
+                existing_detail = str(best.get("detail") or "").strip()
+                best["detail"] = "；".join(part for part in (existing_detail, detail) if part)[:MAX_DETAIL]
+            _append_unique_children(best, branch.get("children") or [])
+            remaining.pop(index)
+            changed = True
+            break
+    return remaining
 
 
 def _clean_generated_tree(payload: object, evidence: list[dict], disease_name: str = "") -> tuple[dict, list[str]]:
@@ -600,7 +736,7 @@ def _clean_generated_tree(payload: object, evidence: list[dict], disease_name: s
         children = [clean_node(child, depth + 1) for child in children_raw]
         return {"label": label, "detail": detail, "pct": pct, "children": children}
 
-    cleaned_branches = [clean_node(branch, 0) for branch in branches]
+    cleaned_branches = _merge_refinement_branches([clean_node(branch, 0) for branch in branches])
     root_detail = _strip_source_labels(str(payload.get("rootDetail") or "").strip(), source_ref_pattern)[:MAX_DETAIL]
     notes_raw = payload.get("notes") or []
     if not isinstance(notes_raw, list):
@@ -732,9 +868,16 @@ def generate_disease_atlas(
         proportion_list,
         draft_text,
     ) if evidence else []
+    if (
+        mode == "variant"
+        and primary_list
+        and selected_evidence
+        and not any(item["id"] in set(primary_list) for item in selected_evidence)
+    ):
+        read_warnings.append("该变体对应的来源未能读取，已回退使用其他相关资料")
 
     # 第一步：用精简提示让模型独立生成完整分类结构，避免资料校验任务挤占推理预算。
-    knowledge_messages = build_atlas_knowledge_messages(disease_name, mode, variant_title)
+    knowledge_messages = build_atlas_knowledge_messages(disease_name, mode, variant_title, draft_text)
     try:
         structure_result = _call_atlas_model(
             knowledge_messages,
@@ -768,6 +911,7 @@ def generate_disease_atlas(
             proportion_list,
             selected_evidence,
             baseline_tree,
+            draft_text,
         )
         try:
             annotation_result = _call_atlas_model(

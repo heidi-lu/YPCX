@@ -106,18 +106,28 @@ def test_daily_stats_split_drug_and_disease_queries_and_average_cost(memory_db):
             AuditLog(action="query", drug_name="测试药", created_at=now, status="ok"),
             LlmUsage(drug="测试药", scene="drug", stage="extract", cost_cny=0.02, status="ok", created_at=now),
             LlmUsage(drug="", scene="disease", stage="disease_search", cost_cny=0.03, status="ok", created_at=now),
+            # 疾病完整性复核属于疾病费用，不能被算进药品费用。
+            LlmUsage(drug="", scene="", stage="disease_search_audit", cost_cny=0.01, status="ok", created_at=now),
             SearchUsage(drug="测试药", scene="drug", query="测试药 获批", cost_cny=0.01, status="ok", created_at=now),
             # 旧数据没有 scene/drug：按原来的疾病检索查询特征归到疾病。
             SearchUsage(drug="", scene="", query="哮喘 诊疗指南 临床表现 诊断 治疗 用药", cost_cny=0.02, status="ok", created_at=now),
             # 旧药品搜索没有药名标记，仍应按药品费用统计。
             SearchUsage(drug="", scene="", query="韦瑞德 商品名 通用名 成分 说明书", cost_cny=0.01, status="ok", created_at=now),
+            AuditLog(action="login_failed", username="错误用户", status="error", created_at=now),
+            AuditLog(action="forbidden", username="错误用户", status="error", created_at=now),
+            AuditLog(action="approve", username="测试用户", status="error", created_at=now),
         ])
         session.commit()
         summary = _summarize(session, start, end)
-    assert summary["queries"] == summary["drug_queries"] == 1
+    assert summary["queries"] == summary["drug_queries"] + summary["disease_queries"] == 2
+    assert summary["drug_queries"] == 1
     assert summary["disease_queries"] == 1
-    assert summary["cost_cny"] == pytest.approx(0.09)
+    assert summary["cost_cny"] == pytest.approx(0.10)
     assert summary["drug_cost_cny"] == pytest.approx(0.04)
-    assert summary["disease_cost_cny"] == pytest.approx(0.05)
+    assert summary["disease_cost_cny"] == pytest.approx(0.06)
     assert summary["avg_drug_cost_cny"] == pytest.approx(0.04)
-    assert summary["avg_disease_cost_cny"] == pytest.approx(0.05)
+    assert summary["avg_disease_cost_cny"] == pytest.approx(0.06)
+    assert summary["errors"] == 1
+    assert summary["login_failed"] == 1
+    assert summary["unauthorized"] == 1
+    assert summary["login_abnormal"] == 2

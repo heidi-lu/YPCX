@@ -338,6 +338,37 @@ def test_drug_pdf_info_prefers_untruncated_field_text(monkeypatch):
     assert result["sources"][0]["kind"] == "drug_pdf"
 
 
+def test_disease_search_flattens_single_subtype_overview(monkeypatch):
+    source = {
+        "kind": "user_link", "title": "测试指南", "url": "https://example.com/guide.pdf",
+        "site_name": "example.com", "date": "", "text": "卵巢癌分型资料。",
+    }
+    monkeypatch.setattr(disease_search, "_collect_configured_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_provided_sources", lambda links: ([source], []))
+    monkeypatch.setattr(disease_search, "_collect_drug_pdf_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_collect_encyclopedia_sources", lambda name: ([], []))
+    monkeypatch.setattr(disease_search, "_search_web_sources", lambda name, existing: ([], []))
+    payload = {
+        "fields": {"疾病名称": "卵巢癌"},
+        "field_sources": {},
+        "field_variants": {
+            "疾病分型": [
+                {"title": "WHO女性生殖器官肿瘤分类（2020）", "text": "来源原文细化版", "sources": ["S1"]},
+                {"title": "总览分型", "text": "卵巢癌综合分型总览", "sources": ["S1"]},
+            ]
+        },
+    }
+    monkeypatch.setattr(disease_search.llm_client, "chat", lambda *a, **k: LLMResult(
+        text=json.dumps(payload, ensure_ascii=False),
+        provider="deepseek", model="test-model",
+    ))
+    monkeypatch.setattr(disease_search, "_supplement_treatment_drugs", lambda name, fields: [])
+    result = disease_search.run_disease_search("卵巢癌")
+    assert result["fields"]["疾病分型"] == "卵巢癌综合分型总览"
+    assert result["field_sources"]["疾病分型"] == ["S1"]
+    assert "疾病分型" not in result["field_variants"]
+
+
 def test_disease_prompt_rejects_risk_group_as_disease_type():
     messages = disease_search._build_messages("慢性阻塞性肺疾病", [])
     prompt = messages[-1]["content"]
@@ -363,29 +394,44 @@ def test_field_variants_keep_optional_title():
     variants = disease_search._normalise_field_variants(
         {
             "疾病分型": [
-                {"title": "病理学分型", "text": "非浸润性癌；浸润性癌", "sources": ["S1"]},
-                {"title": "分子分型", "text": "管腔A型；三阴性", "sources": ["S2"]},
+                {"title": "病理学分型", "text": "非浸润性癌；浸润性癌", "sources": ["S1"], "overview": True},
+                {"title": "分子分型", "text": "管腔A型；三阴性", "sources": ["S2"], "overview": True},
             ]
         },
         {"S1", "S2"},
     )
     assert [item["title"] for item in variants["疾病分型"]] == ["病理学分型", "分子分型"]
     assert all(item["text"] and item["sources"] for item in variants["疾病分型"])
+    assert all(item.get("overview") is True for item in variants["疾病分型"])
 
 
-def test_field_variants_put_overview_first():
+def test_field_variants_drop_source_versions_for_disease_type():
     variants = disease_search._normalise_field_variants(
         {
             "疾病分型": [
-                {"title": "WHO分类", "text": "A", "sources": ["S1"]},
-                {"title": "皮肤亚型", "text": "B", "sources": ["S2"]},
+                {"title": "WHO女性生殖器官肿瘤分类（2020）", "text": "A", "sources": ["S1"]},
+                {"title": "上皮性亚型及占比（JAMA综述）", "text": "B", "sources": ["S2"]},
                 {"title": "总览分型（HL/NHL）", "text": "淋巴瘤：霍奇金淋巴瘤；非霍奇金淋巴瘤", "sources": ["S1", "S2"]},
             ]
         },
         {"S1", "S2"},
     )
-    assert [item["title"] for item in variants["疾病分型"]][0].startswith("总览分型")
-    assert [item["title"] for item in variants["疾病分型"]][1:] == ["WHO分类", "皮肤亚型"]
+    assert [item["title"] for item in variants["疾病分型"]] == ["总览分型（HL/NHL）"]
+    assert variants["疾病分型"][0]["text"] == "淋巴瘤：霍奇金淋巴瘤；非霍奇金淋巴瘤"
+
+
+def test_field_variants_generic_overview_drops_other_entries():
+    variants = disease_search._normalise_field_variants(
+        {
+            "疾病分型": [
+                {"title": "WHO分类", "text": "来源原文", "sources": ["S1"]},
+                {"title": "病理学分型总览", "text": "综合后的病理学总览", "sources": ["S1", "S2"], "overview": True},
+                {"title": "总览分型", "text": "全病种综合总览", "sources": ["S1", "S2"], "overview": True},
+            ]
+        },
+        {"S1", "S2"},
+    )
+    assert [item["title"] for item in variants["疾病分型"]] == ["总览分型"]
 
 
 def test_disease_prompt_mentions_patient_journey_and_classification_titles():
@@ -393,16 +439,18 @@ def test_disease_prompt_mentions_patient_journey_and_classification_titles():
     assert "患者就诊旅程" in prompt
     assert "优先就诊医院类型" in prompt
     assert "特定机构说明/备注" in prompt
-    assert "每个版本必须带 title 字段" in prompt
+    assert "每项必须包含 title" in prompt
+    assert '"overview": true' in prompt
     assert "按常见能力层级推断" in prompt
     assert "乡镇卫生院/社区完成" in prompt
-    assert "不得把多个来源的分型合并" in prompt
+    assert "不保留任何来源原版本" in prompt
+    assert "只输出各独立分型体系的总览" in prompt
     assert "具体医院名称+环节" in prompt
     assert "不要用医院等级/类型代替具体医院名称" in prompt
     assert "只写医院等级/类型短列表" in prompt
     assert "“患者就诊旅程”不参与推断" in prompt
-    assert "总览分型" in prompt
-    assert "field_variants[\"疾病分型\"] 的第一个位置" in prompt
+    assert "卵巢癌" in prompt and "JAMA" in prompt
+    assert "TNBC/SNF 并入分子分型总览" in prompt
     assert "霍奇金淋巴瘤" in prompt and "非霍奇金淋巴瘤" in prompt
 
 

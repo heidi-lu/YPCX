@@ -98,11 +98,11 @@
             <table>
                 <thead><tr>
                     <th>时段</th><th>使用人数</th><th>查询（药品/疾病）</th><th>结果条数</th>
-                    <th>修改次数</th><th>修改字段数</th><th>入库记录数</th><th>报错次数</th>
+                    <th>修改次数</th><th>修改字段数</th><th>入库记录数</th><th>业务报错</th><th>登录异常</th>
                     <th>API 调用（LLM/搜索）</th><th>预估费用</th><th>次均药品费用</th><th>次均疾病费用</th>
                     <th>人工修率</th><th>准确率</th>
                 </tr></thead>
-                <tbody id="periodBody"><tr><td colspan="14">加载中…</td></tr></tbody>
+                <tbody id="periodBody"><tr><td colspan="15">加载中…</td></tr></tbody>
             </table>
         </div>
         <div class="metric-note">
@@ -118,7 +118,7 @@
             <table>
                 <thead><tr>
                     <th>用户</th><th>角色</th><th>查询</th><th>结果条数</th><th>修改</th>
-                    <th>入库</th><th>报错</th><th>最近活动</th>
+                    <th>入库</th><th>业务报错</th><th>最近活动</th>
                 </tr></thead>
                 <tbody id="userStatsBody"><tr><td colspan="8">加载中…</td></tr></tbody>
             </table>
@@ -258,7 +258,7 @@ function renderStats(stats) {
         `<b>${escapeHtml(stats.date)}</b> ｜ 使用 <b>${t.active_users || 0}</b> 人 ｜ ` +
         `查询 <b>${t.queries || 0}</b> 次（结果 ${t.results || 0} 条） ｜ ` +
         `修改 <b>${t.modifications || 0}</b> 条 ｜ 入库 <b>${t.approvals || 0}</b> 条 ｜ ` +
-        `删除 <b>${t.deletions || 0}</b> 条 ｜ 报错 <b>${t.errors || 0}</b> 次 ｜ ` +
+        `删除 <b>${t.deletions || 0}</b> 条 ｜ 业务报错 <b>${t.errors || 0}</b> 次 ｜ ` +
         `API 调用 <b>${t.api_calls || 0}</b> 次（LLM ${t.llm_calls || 0} / 搜索 ${t.search_calls || 0}） ｜ ` +
         `登录失败 <b>${t.login_failed || 0}</b> 次 ｜ 异常调用 <b>${t.unauthorized || 0}</b> 次 ｜ ` +
         `预估费用 <b>${money(t.cost_cny)}</b>`;
@@ -269,7 +269,7 @@ function renderStats(stats) {
         ["结果条数", t.results || 0, ""],
         ["修改条数", t.modifications || 0, ""],
         ["入库条数", t.approvals || 0, ""],
-        ["报错次数", t.errors || 0, (t.errors || 0) > 0 ? "danger" : ""],
+        ["业务报错", t.errors || 0, (t.errors || 0) > 0 ? "danger" : ""],
         ["API 调用", t.api_calls || 0, ""],
         ["登录失败", t.login_failed || 0, (t.login_failed || 0) > 0 ? "warn" : ""],
         ["异常调用", t.unauthorized || 0, (t.unauthorized || 0) > 0 ? "warn" : ""],
@@ -286,7 +286,8 @@ function renderStats(stats) {
         ["修改次数", p => p.modifications || 0],
         ["修改字段数", p => p.manual_edit_fields || 0],
         ["入库记录数", p => p.approvals || 0],
-        ["报错次数", p => p.errors || 0],
+        ["业务报错", p => p.errors || 0],
+        ["登录异常", p => p.login_abnormal || 0],
         ["API 调用（LLM/搜索）", p => `${p.api_calls || 0}（${p.llm_calls || 0} / ${p.search_calls || 0}）`],
         ["预估费用", p => money(p.cost_cny)],
         ["次均药品费用", p => averageMoney(p.avg_drug_cost_cny)],

@@ -33,6 +33,7 @@ router = APIRouter()
 MODIFY_ACTIONS = ("draft_update", "drug_update", "disease_update")
 APPROVE_ACTIONS = ("approve", "approve_all", "disease_create")
 DELETION_ACTIONS = ("delete", "drug_delete", "drug_bulk_delete", "disease_delete")
+AUTH_ERROR_ACTIONS = ("login_failed", "unauthorized", "forbidden", "csrf_failed", "login_blocked")
 EDIT_METRIC_ACTIONS = {
     "drug_update": "drug",
     "draft_update": "drug",
@@ -262,7 +263,8 @@ def _usage_scene(row, kind: str) -> str:
     if scene in {"drug", "disease"}:
         return scene
     if kind == "llm":
-        return "disease" if str(getattr(row, "stage", "") or "") == "disease_search" else "drug"
+        stage = str(getattr(row, "stage", "") or "")
+        return "disease" if stage == "disease_search" or stage.startswith("disease_") else "drug"
     if str(getattr(row, "drug", "") or "").strip():
         return "drug"
     query = str(getattr(row, "query", "") or "").strip()
@@ -389,16 +391,17 @@ def _summarize(db: Session, start: datetime, end: datetime) -> dict:
 
     return {
         "active_users": len({r.user_id for r in rows if r.user_id}),
-        "queries": sum(1 for r in rows if r.action == "query"),
+        "queries": drug_queries + disease_queries,
         "drug_queries": drug_queries,
         "disease_queries": disease_queries,
         "results": sum(int(r.row_count or 0) for r in rows if r.action == "query" and is_ok(r)),
         "modifications": sum(1 for r in rows if r.action in MODIFY_ACTIONS and is_ok(r)),
         "approvals": sum(int(r.row_count or 1) for r in rows if r.action in APPROVE_ACTIONS and is_ok(r)),
         "deletions": sum(int(r.row_count or 1) for r in rows if r.action in DELETION_ACTIONS and is_ok(r)),
-        "errors": sum(1 for r in rows if not is_ok(r)),
+        "errors": sum(1 for r in rows if not is_ok(r) and r.action not in AUTH_ERROR_ACTIONS),
         "login_failed": sum(1 for r in rows if r.action == "login_failed"),
         "unauthorized": sum(1 for r in rows if r.action in ("unauthorized", "forbidden", "csrf_failed", "login_blocked")),
+        "login_abnormal": sum(1 for r in rows if r.action in AUTH_ERROR_ACTIONS),
         "api_calls": len(llm_rows) + len(search_rows),
         "llm_calls": len(llm_rows),
         "search_calls": len(search_rows),
@@ -448,7 +451,7 @@ def admin_stats(days: int = 7, db: Session = Depends(get_db), admin: User = Depe
             item["modifications"] += 1
         if r.action in APPROVE_ACTIONS and (r.status or "ok") == "ok":
             item["approvals"] += int(r.row_count or 1)
-        if (r.status or "ok") != "ok":
+        if (r.status or "ok") != "ok" and r.action not in AUTH_ERROR_ACTIONS:
             item["errors"] += 1
 
     daily = []
