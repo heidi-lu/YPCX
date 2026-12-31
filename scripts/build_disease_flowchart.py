@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "images"
 OUT.mkdir(parents=True, exist_ok=True)
-W, H = 1680, 3400
+W, H = 1680, 4300
 parts: list[str] = []
 
 
@@ -78,9 +78,9 @@ def build_svg() -> str:
 
     # Header
     text(W / 2, 55, "YPCX 疾病检索与疾病库流程图", size=42, fill="#0f172a", weight=700)
-    text(W / 2, 93, "2026-12-25 当前实现 · 精确查库 → 多源检索 → 原文证据 → 快照展示 → 人工更新",
+    text(W / 2, 93, "2026-12-31 当前实现 · 精确查库 → 多源检索 → 分型总览 → 快照/图谱 → 人工更新",
          size=17.5, fill="#64748b")
-    text(W / 2, 120, "不摘编原文｜来源直达 URL｜审核历史与资料刷新分离", size=14.5, fill="#64748b")
+    text(W / 2, 120, "来源直达 URL｜疾病分型一种独立体系只留一段总览 + 一张图谱｜刷新与历史分离", size=14.5, fill="#64748b")
 
     # Entry + exact lookup
     rect(600, 140, 480, 54, fill="#1e3a8a", stroke="#1e3a8a", rx=27)
@@ -170,8 +170,8 @@ def build_svg() -> str:
     post = [
         (160, 1368, "来源引用与多版本", [
             "只保留有效 S 编号；逐字段校验引用",
-            "同文合并来源；异文写入 field_variants",
-            "fields 多源文本带【Sx】前缀",
+            "一般字段：同文合并 / 异文写入 field_variants",
+            "疾病分型：只留各独立体系总览，不保留来源版本",
             "统计冲突按来源/口径各占一行",
         ]),
         (616, 1368, "药品申报信息专属字段", [
@@ -221,7 +221,7 @@ def build_svg() -> str:
     card(160, 2068, 650, 160, "页面展示（搜索 / 在库查看共用）", [
         "Hero：疾病名称、英文缩写、大类、疾病简介与来源",
         "分组卡片：基本信息、药品申报、分型就诊、治疗、统计、备注",
-        "统计多行表每行带来源；字段来源 / 变体直接跳原 URL",
+        "疾病分型只显示体系总览；字段来源 / 变体直接跳原 URL",
         "底部参考来源：内置官方资料 / 药品申报PDF / 百科 / 网搜",
     ], fill="#f0f9ff", stroke="#7dd3fc", title_fill="#075985", item_fill="#0c4a6e",
        title_size=19.5, item_size=14.7, gap=26)
@@ -278,10 +278,43 @@ def build_svg() -> str:
     ], fill="#faf5ff", stroke="#c4b5fd", title_fill="#5b21b6", item_fill="#4c1d95",
        title_size=19.2, item_size=14.7, gap=29, first_item_y=68)
 
+    # F. Subtype overviews and atlas generation
+    section(100, 3320, 1480, 800, "F · 疾病分型总览与疾病图谱",
+            "2026-12-31 新增：一种独立分型体系 = 一个体系总览 + 一张图谱", stroke="#f0abfc", band="#fae8ff")
+    card(140, 3410, 700, 220, "疾病分型输出规则（disease_search.py）", [
+        "只输出各独立分型体系的综合总览，不保留来源原版本",
+        "同体系的细化版 / 简化版 / 分支 / 再分型并入所属总览",
+        "仅一个体系：fields[疾病分型]；多个独立体系：field_variants + overview=true",
+        "如卵巢癌只留 1 段总览；乳腺癌病理、分子为 2 个独立体系",
+    ], fill="#fdf4ff", stroke="#d8b4fe", title_fill="#6b21a8", item_fill="#581c87",
+       title_size=19.2, item_size=14.5, gap=27, first_item_y=68)
+    card(880, 3410, 660, 220, "图谱入口与范围（disease.html）", [
+        "每个分型体系总览对应 1 个疾病图谱入口",
+        "整体总览 → overview 全病种；各体系总览 → 该体系范围",
+        "不再为来源细化版 / 简化版单独出图谱",
+        "弹窗提示：需截图给 AI 修正，发现错误请反馈",
+    ], fill="#fdf4ff", stroke="#d8b4fe", title_fill="#6b21a8", item_fill="#581c87",
+       title_size=19.2, item_size=14.5, gap=27, first_item_y=68)
+    card(140, 3660, 700, 260, "两阶段生成（disease_atlas.py · think 模型）", [
+        "第一步：依据权威知识生成完整分类树（ATLAS_ALGORITHM_VERSION=5）",
+        "第二步：重读原始来源校准结构，仅标注原文可核对的占比",
+        "树状图层层向下展开；同一实体只出现一次",
+        "‘XX进一步分型’并入已有实体节点下（如 TNBC），不另起平行分支",
+        "总览模式看全病种；体系变体只展开草稿/标题规定范围",
+    ], fill="#fdf4ff", stroke="#d8b4fe", title_fill="#6b21a8", item_fill="#581c87",
+       title_size=19.2, item_size=14.3, gap=26, first_item_y=68)
+    card(880, 3660, 660, 260, "图谱记录、编辑与反馈", [
+        "自动结果存 snapshot.atlas_records，可按体系重复打开",
+        "下载可编辑 xlsx；人工修改 xlsx 只保存 manual 副本，不覆盖自动版",
+        "节点名称、来源、占比与备注均保留来源追溯",
+        "图谱弹窗显示模型与生成时间，并提示把问题截图反馈给 AI 修正",
+    ], fill="#fdf4ff", stroke="#d8b4fe", title_fill="#6b21a8", item_fill="#581c87",
+       title_size=19.2, item_size=14.3, gap=27, first_item_y=68)
+
     # Footer
-    text(W / 2, 3338, "依据：disease_routes.py · disease_search.py · drug_pdf_text.py · disease_codes.py · disease.html · schema 48 字段",
+    text(W / 2, 4170, "依据：disease_routes.py · disease_search.py · disease_atlas.py · disease_terms.py · disease_codes.py · disease.html · schema 48 字段",
          size=14.2, fill="#64748b")
-    text(W / 2, 3365, "生成脚本：scripts/build_disease_flowchart.py · 由同一份代码逻辑输出 SVG / HTML / PNG",
+    text(W / 2, 4198, "生成脚本：scripts/build_disease_flowchart.py · 由同一份代码逻辑输出 SVG / HTML / PNG",
          size=13.5, fill="#94a3b8")
     add("</svg>")
     return "\n".join(parts)

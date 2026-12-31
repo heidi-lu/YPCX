@@ -28,21 +28,35 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 医学百科 / 百度百�
 - **全局查询队列 + 浏览器常驻**：多人同时查询不会互相抢浏览器；浏览器启动失败会明确报错，不再当成“没查到”
 - **多源补充链**：官网 PDF → CDE → 丁香用药助手 → 医学百科；百度百科只做适应症最后兜底，39 不再提供说明书链接
 - **日期校验**：上市时间、批准年份、适应症获批时间、进医保年份互相校验
-- **市场情报模块**：文章/链接解析销售额，人工确认后入库（共用登录与审计）
+- **信息架构**：顶部导航为「药品信息」「疾病信息」；旧市场信息模块已下线，仅保留页面与数据备份
 
 ## 流程图与架构
 
-**建档流程图 v3**：从输入药名、查库、已在库增量检查，到建档、补充说明书、归一、医保、价格、人工入库。
+**建档流程图 v3（2026-12-31 更新）**：从输入药名、查库、已在库增量检查，到建档、补充说明书、归一、医保、价格、人工入库；原研新适应症补充收敛为 1 路新闻搜索。
 
 ![YPCX 药品建档流程图 v3](docs/images/YPCX药品建档流程图_v3.png)
 
-**疾病检索与疾病库流程图**：从先查疾病库、命中直达，到多源在线检索、药品申报 PDF 准入、48 字段后处理、保存展示快照、多选导出、管理员更新及更新时间标注。
+**疾病检索与疾病库流程图（2026-12-31 更新）**：从先查疾病库、命中直达，到多源在线检索、药品申报 PDF 准入、48 字段后处理、疾病分型总览规则、保存展示快照、管理员更新，以及按分型体系生成疾病图谱。
 
 ![YPCX 疾病检索与疾病库流程图](docs/images/YPCX疾病检索与疾病库流程图.png)
 
 **系统架构图**：本机 Windows 部署、同一 Wi-Fi 访问、认证/审计边界、查询队列、SQLite/文件存储和外部数据源。
 
 ![YPCX 系统架构图](docs/images/YPCX系统架构图.png)
+
+### 界面截图
+
+**药品信息**：按通用名查看药品、审核并入库；顶部仅保留「药品信息」「疾病信息」。
+
+![YPCX 药品信息页](docs/images/YPCX药品信息页.png)
+
+**疾病信息**：疾病检索与疾病库管理，结构化字段、来源链接和展示快照统一展示。
+
+![YPCX 疾病信息页](docs/images/YPCX疾病信息页.png)
+
+**疾病图谱弹窗**：按疾病分型体系生成图谱，支持下载可编辑图谱、人工修改及截图反馈提示。
+
+![YPCX 疾病图谱弹窗](docs/images/YPCX疾病图谱弹窗.png)
 
 ## 功能说明
 
@@ -56,7 +70,7 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 医学百科 / 百度百�
 4. 按通用名查医保局申报材料（PDF/PPT），解析商品名、上市时间、适应症、用法用量；
    注册分类只从 PDF 取，指南只从 PPT 取，避免重复提取
 5. 没有材料或字段不完整的行，走说明书补充链
-6. 原研药网搜“商品名 + 最新在华获批”，只给原研追加新适应症；仿制不自动追加
+6. 原研/改良型新药按单路查询“商品名或通用名 + 最新获批适应症”检索新闻资料，多源核验后只追加库中没有的新适应症；仿制不自动追加
 7. 医保字典匹配，输出适应症进医保时间、医保限制、医保支付价格
 8. 兔灵网按“规格 + 厂家”补市场价
 9. 人工点“入库”，写入 `APPROVED`
@@ -171,7 +185,7 @@ NMPA / 医保局 / CDE / 厂家官网 / 用药助手 / 医学百科 / 百度百�
         │  HTTP(S) + Cookie Session
         ▼
 本机 Windows（FastAPI，0.0.0.0:8000）
-  认证 / 权限 / 审计 / 查询队列 / 市场 API
+  认证 / 权限 / 审计 / 查询队列 / 药品 API / 疾病 API / 图谱 API
         ├── Agent 管线：NMPA / 医保局 / CDE / 官网 / 百科 / 39 / 兔灵
         ├── SQLite：drugs / users / user_sessions / audit_logs / usage
         ├── 文件：data/manuals、snapshots、logs、.browser-profile、.edge-profile、.env
@@ -202,7 +216,7 @@ $env:PYTHONUTF8='1'
 - 本机访问：`http://127.0.0.1:8000/`
 - 首次登录强制修改初始密码
 - 管理后台：`http://本机IP:8000/admin.html`
-- 市场模块：`http://本机IP:8000/market.html`
+- 市场信息模块已下线；旧 `/market.html` 会跳回药品信息页，旧页面文件、市场数据与 `/market-api` 不再对外提供
 - 代码更新后重启后端；前端 `index.html` 直接由 FastAPI 同源提供，不再用 `file://` 打开
 
 首次部署前：
@@ -215,7 +229,7 @@ copy .env.example .env
 ## 在 VS Code 启动
 
 - `dev: backend` 启动主服务，监听 `0.0.0.0:8000`
-- `dev: market` 是独立市场服务，可选；当前主服务已通过 `/market-api` 提供市场 API
+- 旧 `dev: market` 为已下线的独立市场服务配置，当前主服务不再挂载市场 API
 - 日志：VS Code 集成终端，或本机 `logs/server.err.log`（后台启动时重定向）
 - 首次部署先执行 `scripts/manage_users.py create-admin`
 
@@ -226,7 +240,7 @@ copy .env.example .env
 | 变量 | 用途 |
 |---|---|
 | `MAIN_LLM_API_KEY` / `MAIN_LLM_BASE_URL` / `MAIN_LLM_MODEL` | 主文本模型 |
-| `MARKET_LLM_*` | 市场信息抽取模型 |
+| `MARKET_LLM_*` | 旧市场信息抽取模型（已下线，保留配置兼容） |
 | `SEARCH_API_KEY` / `SEARCH_BASE_URL` | 搜索服务 |
 | `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL` | 视觉模型（DashScope / Qwen-VL） |
 | `DATABASE_URL` | 默认项目目录下 `drug_agent.db` |
@@ -268,15 +282,16 @@ copy .env.example .env
 - `GET /admin/stats?days=7`
 - `GET /admin/audit?date=&username=&action=&limit=`
 
-市场：
-
-- `/market.html`
-- `/market-api/api/market_facts`
-- `/market-api/api/parse_article`
-
 页面：
 
-- `/`、`/login`、`/admin.html`、`/change-password.html`、`/market.html`
+- `/`（药品信息）、`/disease.html`（疾病信息）、`/login`、`/admin.html`、`/change-password.html`
+
+疾病与图谱：
+
+- `POST /diseases/search`：在线疾病检索（不自动入库，也计入查询统计）
+- `GET /diseases` / `GET /diseases/{id}`：疾病库列表与详情
+- `POST /diseases/atlas/generate`：按分型体系生成疾病图谱
+- `POST /diseases/{id}/atlas`：保存自动版 / 人工修改版图谱记录
 
 ## 测试与检查
 
@@ -285,7 +300,7 @@ copy .env.example .env
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试：`ruff` 全过，`pytest` 170 个测试全过。
+当前测试：`ruff` 全过；全量测试仅剩 1 个交接已知基线失败，其余通过。
 
 CI 配置在 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，push 和 PR 都会运行 ruff + pytest。
 
@@ -309,12 +324,15 @@ models.py / db.py       SQLAlchemy 模型与 Session
 build_dict.py           由年度医保目录 xlsx 生成 nhi_dictionary.json
 indication_regex.py     说明书/医保材料适应症解析
 indication_llm.py       简称/分型 think 模型归一
-index.html              药品库主页面
+index.html              药品信息主页面
 admin.html              管理后台（日志与账号）
 login.html              登录页
 change-password.html    修改密码页
-market.html             市场信息页
-market_module/          市场数据模块
+disease.html            疾病信息与疾病图谱弹窗
+disease_search.py       疾病在线检索与结构化抽取
+disease_atlas.py        疾病图谱两阶段生成
+market.html             旧市场信息页（已下线，仅备份）
+market_module/          旧市场数据模块（已下线，仅备份）
 scripts/manage_users.py 命令行建号/重置密码
 docs/images/            流程图与架构图
 tests/                  离线测试

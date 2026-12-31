@@ -6,7 +6,7 @@
 </defs>
 <rect x="0" y="0" width="1500" height="3280" fill="#f8fafc"/>
 <text x="750" y="60" font-size="40" fill="#0f172a" font-weight="700" text-anchor="middle">YPCX 药品建档流程图 v3</text>
-<text x="750" y="96" font-size="17.5" fill="#64748b" font-weight="400" text-anchor="middle">2026-12-15 最新版 · 新增「已在库」增量查询入口 · 无草稿 · 全局查询队列</text>
+<text x="750" y="96" font-size="17.5" fill="#64748b" font-weight="400" text-anchor="middle">2026-12-31 更新 · 已在库增量查询 · 无草稿 · 1 路新闻搜索 · 全局查询队列</text>
 <rect x="600" y="135" width="300" height="52" rx="26" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="1.6"/>
 <text x="750" y="168" font-size="20" fill="#ffffff" font-weight="700" text-anchor="middle">开始：输入药名（支持批量）</text>
 <line x1="750" y1="187" x2="750" y2="210" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
@@ -34,7 +34,7 @@
 <text x="782" y="562" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">1. 立即返回在库行（导出包含在库行）</text>
 <text x="782" y="587" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">2. NMPA 当前列表对比：库里没有的厂家/产品</text>
 <text x="782" y="612" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">   → 新增待入库行（同厂家新规格合并）</text>
-<text x="782" y="637" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">3. 原研：网搜「商品名 + 最新在华获批」</text>
+<text x="782" y="637" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">3. 原研：1 路网搜「名称 + 最新获批适应症」</text>
 <text x="782" y="662" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">   库里没有的新适应症 → 新增待入库行</text>
 <text x="782" y="687" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">   仿制不自动追加；已有行不覆盖</text>
 <text x="782" y="712" font-size="14.3" fill="#78350f" font-weight="400" text-anchor="start">4. 新行补说明书链接/价格 → 返回待入库行</text>
@@ -129,8 +129,8 @@
 <text x="936" y="1476" font-size="14.2" fill="#1f2937" font-weight="400" text-anchor="start">— 说明书链接可空</text>
 <line x1="750" y1="1820" x2="750" y2="1852" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
 <rect x="360" y="1855" width="780" height="100" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.6"/>
-<text x="750" y="1890" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 3 步 · 原研补国外最新获批适应症 → think 模型归一</text>
-<text x="750" y="1922" font-size="16.3" fill="#334155" font-weight="400" text-anchor="middle">仅原研；国外获批独立行、不参与中国医保匹配；简称 = 大类，分型 = 具体病名</text>
+<text x="750" y="1890" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 3 步 · 适应症归一 / 获批日期核对 / 原研新适应症补充</text>
+<text x="750" y="1922" font-size="16.3" fill="#334155" font-weight="400" text-anchor="middle">新闻新适应症 1 路搜索；国外获批独立行；简称=大类，分型=具体病名</text>
 <line x1="750" y1="1955" x2="750" y2="1982" stroke="#64748b" stroke-width="2.4" marker-end="url(#arrow)"/>
 <rect x="360" y="1985" width="780" height="112" rx="14" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.6"/>
 <text x="750" y="2020" font-size="21.5" fill="#1f2937" font-weight="700" text-anchor="middle">第 4 步 · 医保字典匹配</text>
